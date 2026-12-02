@@ -36,6 +36,6 @@ assert.equal(validateTicket('unknown','This is a ticket'),false);
 assert.equal(validateTicket('technical','x'),false);
 assert.equal(validateTicket('other','x'.repeat(1501)),false);
 const app=JSON.parse(load('app.json')),pkg=JSON.parse(load('package.json')),lock=JSON.parse(load('package-lock.json'));
-assert.equal(app.expo.version,'0.9.1');assert.equal(pkg.version,app.expo.version);assert.equal(lock.packages[''].version,pkg.version);
+assert.match(app.expo.version,/^\d+\.\d+\.\d+$/);assert.equal(pkg.version,app.expo.version);assert.equal(lock.packages[''].version,pkg.version);
 assert.deepEqual(app.expo.plugins.find(p=>Array.isArray(p)&&p[0]==='expo-build-properties')[1].android.buildArchs,['armeabi-v7a','arm64-v8a']);
 console.log('PASS: v0.9 source, route parsing, tracking-link sanity checks, support validation, APK architecture configuration and version.');

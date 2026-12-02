@@ -1,6 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import React, {useState, useEffect, useRef, useCallback} from 'react';
 import SplashIntro from './SplashIntro';
+import appConfig from './app.json';
 import {
   View, Text as NativeText, TextInput as NativeInput, TouchableOpacity,
   ScrollView, Image, StyleSheet,
@@ -358,13 +359,15 @@ function RideMap({
   const [ready,setReady]=useState(false);
   const points=[pickup,destination,driver,...(route?.coordinates||[])].filter(Boolean);
   const fit=()=>{
-    if(points.length>1){
+    if(points.length>1 && points.some(p=>p[0]!==points[0][0]||p[1]!==points[0][1])){
       const lng=points.map(p=>p[0]),lat=points.map(p=>p[1]);
       camera.current?.fitBounds([Math.min(...lng),Math.min(...lat),Math.max(...lng),Math.max(...lat)],
         {padding:{top:48,right:48,bottom:48,left:48},duration:400});
     }else camera.current?.easeTo({center,zoom:14,duration:400});
   };
-  useEffect(()=>{if(ready&&pickup&&destination)fit();},[ready,pickup?.[0],pickup?.[1],destination?.[0],destination?.[1],route?.coordinates]);
+  useEffect(()=>{
+    if(ready&&(pickup||destination||driver))fit();
+  },[ready,pickup?.[0],pickup?.[1],destination?.[0],destination?.[1],Boolean(driver),route?.coordinates]);
   const line=route?.coordinates?.length>1 ? route.coordinates : null;
 
   return (
@@ -427,9 +430,8 @@ async function getGPS() {
     throw Error('يرجى السماح بالوصول إلى الموقع');
   }
 
-  const result = await Location.getCurrentPositionAsync({
-    accuracy: Location.Accuracy.Balanced
-  });
+  const result = await Location.getLastKnownPositionAsync({maxAge:30000,requiredAccuracy:100})
+    || await Location.getCurrentPositionAsync({accuracy:Location.Accuracy.Balanced});
 
   return [
     result.coords.longitude,
@@ -522,7 +524,8 @@ function Main() {
   const [sharing,SH] = useState(false);
   const watchRef = useRef(null);
   const sharingRef = useRef(false);
-  const lastSent = useRef(0);
+  const [pendingRide,setPendingRide] = useState(null);
+  const [draftReady,setDraftReady] = useState(false);
 
   const route=useRoadRoute(pickupPoint,destPoint,db);
   const activeRoute=useRoadRoute(
@@ -559,6 +562,12 @@ function Main() {
   const localKey = (name)=>'arkab.v07.'+userId+'.'+name;
   useEffect(()=>{
     let alive=true;
+    setPendingRide(null);setDraftReady(false);
+    if(userId) SecureStore.getItemAsync(localKey('pendingRide')).then(raw=>{
+      if(!alive)return;
+      setPendingRide(raw ? JSON.parse(raw) : null);
+      setDraftReady(true);
+    }).catch(()=>{if(alive)E('تعذر استرجاع طلب المشوار المحفوظ');});
     setLocalReady(false);setSavedPlaces({});setScheduledRides([]);setEmergencyPhone('');setScheduleOpen(false);setChatOpen(false);
     if(!userId)return;
     async function loadLocal(){
@@ -575,10 +584,16 @@ function Main() {
     return()=>{alive=false;};
   },[userId]);
   useEffect(()=>{setChatOpen(false);},[activeRide?.id]);
+  useEffect(()=>{
+    if(!pendingRide || pendingRide.id!==activeRide?.id || pendingRide.passenger_id!==userId)return;
+    SecureStore.deleteItemAsync(localKey('pendingRide')).then(()=>{
+      if(currentAccount.current===userId)setPendingRide(value=>value?.id===pendingRide.id?null:value);
+    }).catch(()=>{});
+  },[pendingRide,activeRide?.id,userId]);
   const nearby = useNearbyVehicles(db,profile?.role==='passenger' && !activeRide && tab==='home' ? userId : null,pickupPoint || nearbyAnchor);
   useEffect(()=>{if(profile?.role!=='passenger'||activeRide||tab!=='home')setSelectedNearbyDriver(null);},[profile?.role,activeRide?.id,tab]);
   const nearbyCount = kind => nearby.rows.filter(row=>row.kind===kind)
-    .reduce((total,row)=>total+row.vehicle_count,0);
+    .length;
   useAvailableDriverLocation(db,profile?.role==='driver' && driver?.approved && driver?.online && !activeRide ? userId : null,E);
   const push = useRidePush(db,profile?.id===userId ? userId : null,openRide);
   const orderedTrips = focusedRide
@@ -761,7 +776,7 @@ function Main() {
           await Location.stopLocationUpdatesAsync(DRIVER_LOCATION_TASK).catch(()=>{});
           await SecureStore.deleteItemAsync(ACTIVE_RIDE_KEY);
           await SecureStore.deleteItemAsync(ACTIVE_DRIVER_KEY); SH(false);
-        } else SH(Boolean(running && active && storedRideId===active.id));
+        } else SH(Boolean(active && (sharingRef.current || (running && storedRideId===active.id))));
       }
       if (active?.driver_id) {
         const dp = check(await db.from('profiles').select('id,full_name,contact_phone,avatar_url').eq('id',active.driver_id).maybeSingle());
@@ -916,40 +931,56 @@ function Main() {
 
     if(!activeRide || !session) return;
 
-    let cancelled=false;let locationRequest=0;
+    let cancelled=false;
+    let pending=false;
+    let latestTime=0;
 
-    async function readLocation(){
-      const sequence=++locationRequest;
-      const {data,error}=await db
-        .from('ride_locations')
-        .select('latitude,longitude,updated_at')
-        .eq('ride_id',activeRide.id)
-        .maybeSingle();
-
-      if(cancelled||sequence!==locationRequest) return;
-
-      if(error) {setLocationStale(true);return;}
-      if(!data || !Number.isFinite(Date.parse(data.updated_at)) || Date.parse(data.updated_at)<=0){
-        DP(null);LT(0);setLocationStale(true);return;
+    function applyLocation(row) {
+      if(cancelled)return;
+      const timestamp=Date.parse(row?.updated_at);
+      if(timestamp===0){
+        latestTime=0;DP(null);LT(0);setLocationStale(true);
+      }else if(Number.isFinite(timestamp) && timestamp>=latestTime &&
+        row?.driver_id===activeRide.driver_id &&
+        Number.isFinite(row.longitude) && Number.isFinite(row.latitude)){
+        latestTime=timestamp;
+        DP([row.longitude,row.latitude]);LT(timestamp);
+        setLocationStale(Date.now()-timestamp>45000);
       }
-      DP([data.longitude,data.latitude]);
-      LT(Date.parse(data.updated_at));
-      setLocationStale(Date.now()-Date.parse(data.updated_at)>45000);
     }
 
-    const readForeground=()=>{if(AppState.currentState==='active')void readLocation().catch(()=>{if(!cancelled)setLocationStale(true);});};
-    readForeground();
-    const foreground=AppState.addEventListener('change',state=>{if(state==='active')void readLocation().catch(()=>{if(!cancelled)setLocationStale(true);});});
-    const timer=setInterval(readForeground,10000);
+    async function readLocation(){
+      if(cancelled||pending||AppState.currentState!=='active')return;
+      pending=true;
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),8000);
+      const startedWith=latestTime;
+      try{
+        const {data,error}=await db.from('ride_locations')
+          .select('driver_id,latitude,longitude,updated_at')
+          .eq('ride_id',activeRide.id).abortSignal(controller.signal).maybeSingle();
+        if(cancelled||error)return;
+        if(Date.parse(data?.updated_at)===0 && latestTime!==startedWith)return;
+        applyLocation(data);
+      }catch{
+        // Keep the last known point until a new location arrives.
+      }finally{
+        clearTimeout(timeout);pending=false;
+      }
+    }
+
+    void readLocation();
+    const foreground=AppState.addEventListener('change',state=>{if(state==='active')void readLocation();});
+    const timer=setInterval(()=>{
+      if(latestTime && Date.now()-latestTime>45000)setLocationStale(true);
+      void readLocation();
+    },5000);
 
     const channel=db.channel('loc-'+activeRide.id)
       .on('postgres_changes',{
-        event:'*',
-        schema:'public',
-        table:'ride_locations',
-        filter:'ride_id=eq.'+activeRide.id
-      },readForeground)
-      .subscribe();
+        event:'*',schema:'public',table:'ride_locations',filter:'ride_id=eq.'+activeRide.id
+      },({new:row})=>applyLocation(row))
+      .subscribe(status=>{if(status==='SUBSCRIBED')void readLocation();});
 
     return ()=>{
       cancelled=true;
@@ -959,7 +990,7 @@ function Main() {
       db.removeChannel(channel);
     };
 
-  },[activeRide?.id,session?.user.id]);
+  },[activeRide?.id,activeRide?.driver_id,session?.user.id]);
 
   useEffect(()=>{
     let cancelled=false;
@@ -1021,38 +1052,77 @@ function Main() {
       throw Error('لا توجد رحلة نشطة مرتبطة بحسابك');
     const foreground=await Location.requestForegroundPermissionsAsync();
     if(foreground.status!=='granted') throw Error('يجب السماح بموقع الهاتف أثناء استخدام التطبيق');
-    await new Promise((resolve,reject)=>Alert.alert(
-      'السماح بمشاركة الموقع في الخلفية',
-      'سيشارك أركب موقعك مع الراكب أثناء الرحلة النشطة فقط، حتى عند تصغير التطبيق أو إطفاء الشاشة. سيظهر إشعار دائم أثناء المشاركة.',
-      [{text:'متابعة',onPress:resolve},{text:'إلغاء',style:'cancel',onPress:()=>reject(Error('تم إلغاء تفعيل تتبع الخلفية'))}],{cancelable:false}
+    const rideId=activeRide.id;
+    const driverId=session.user.id;
+    const canShare=()=>currentAccount.current===driverId && sharingRef.current===rideId;
+    const allowBackground=await new Promise(resolve=>Alert.alert(
+      'مشاركة الموقع مع الراكب',
+      'يمكنك مشاركة موقعك خلال الرحلة أثناء فتح التطبيق، أو السماح بمشاركته عند قفل الشاشة.',
+      [{text:'إلغاء',style:'cancel',onPress:()=>resolve(null)},
+       {text:'أثناء فتح التطبيق',onPress:()=>resolve(false)},
+       {text:'السماح بالخلفية',onPress:()=>resolve(true)}],{cancelable:false}
     ));
-    const background=await Location.requestBackgroundPermissionsAsync();
-    if(background.status!=='granted') throw Error('فعّل إذن الموقع في الخلفية من إعدادات الهاتف');
-    const running=await Location.hasStartedLocationUpdatesAsync(DRIVER_LOCATION_TASK);
-    if(running) await Location.stopLocationUpdatesAsync(DRIVER_LOCATION_TASK);
-    await SecureStore.setItemAsync(ACTIVE_RIDE_KEY,activeRide.id);
-    await SecureStore.setItemAsync(ACTIVE_DRIVER_KEY,session.user.id);
-    try {
-    const current=await Location.getCurrentPositionAsync({accuracy:Location.Accuracy.High});
-    const {error:initialError}=await db.from('ride_locations').upsert({
-      ride_id:activeRide.id,driver_id:session.user.id,
-      latitude:current.coords.latitude,longitude:current.coords.longitude,
-      updated_at:new Date(current.timestamp||Date.now()).toISOString()
-    });
-    if(initialError) throw initialError;
-    const options={accuracy:Location.Accuracy.High,timeInterval:7000,distanceInterval:10,
-      deferredUpdatesInterval:10000,pausesUpdatesAutomatically:false,showsBackgroundLocationIndicator:true};
-    if(Platform.OS==='android') options.foregroundService={
-      notificationTitle:'أركب | مشاركة موقع الرحلة',
-      notificationBody:'موقعك يُشارك مع الراكب أثناء الرحلة النشطة فقط',
-      notificationColor:G,killServiceOnDestroy:false
-    };
-      await Location.startLocationUpdatesAsync(DRIVER_LOCATION_TASK,options);
-      SH(true); SN('بدأ التتبع في الخلفية. سيظل الإشعار ظاهراً حتى انتهاء الرحلة.');
-    } catch(e) {
-      await SecureStore.deleteItemAsync(ACTIVE_RIDE_KEY);
-      await SecureStore.deleteItemAsync(ACTIVE_DRIVER_KEY); throw e;
+    if(allowBackground===null)return;
+    sharingRef.current=rideId;
+    let sending=false;
+    async function publish(position){
+      if(!position||!canShare()||sending||AppState.currentState!=='active')return;
+      sending=true;
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),6500);
+      try{
+        await db.from('ride_locations').upsert({
+          ride_id:rideId,driver_id:driverId,
+          latitude:position.coords.latitude,longitude:position.coords.longitude,
+          updated_at:new Date(position.timestamp).toISOString()
+        }).abortSignal(controller.signal);
+      }catch{
+        // The next location event retries with a fresh position.
+      }finally{
+        clearTimeout(timeout);sending=false;
+      }
     }
+
+    try{
+      const watcher=await Location.watchPositionAsync({
+        accuracy:Location.Accuracy.High,timeInterval:7000,distanceInterval:0
+      },position=>void publish(position));
+      if(!canShare()){watcher.remove();return;}
+      watchRef.current=watcher;
+      SH(true);
+      void Location.getLastKnownPositionAsync({maxAge:15000,requiredAccuracy:100})
+        .then(publish).catch(()=>{});
+    }catch(error){stopTracking();throw error;}
+
+    if(allowBackground){
+      try{
+        const permission=await Location.requestBackgroundPermissionsAsync();
+        if(!canShare())return;
+        if(permission.status==='granted'){
+          await SecureStore.setItemAsync(ACTIVE_RIDE_KEY,rideId);
+          await SecureStore.setItemAsync(ACTIVE_DRIVER_KEY,driverId);
+          const options={accuracy:Location.Accuracy.High,timeInterval:7000,distanceInterval:0,
+            pausesUpdatesAutomatically:false,showsBackgroundLocationIndicator:true};
+          if(Platform.OS==='android')options.foregroundService={
+            notificationTitle:'أركب | مشاركة موقع الرحلة',
+            notificationBody:'موقعك يُشارك مع الراكب أثناء الرحلة النشطة فقط',
+            notificationColor:G,killServiceOnDestroy:false
+          };
+          await Location.startLocationUpdatesAsync(DRIVER_LOCATION_TASK,options);
+          if(!canShare()){
+            await Location.stopLocationUpdatesAsync(DRIVER_LOCATION_TASK).catch(()=>{});
+            return;
+          }
+          SN('تعمل مشاركة الموقع أثناء قفل الشاشة أيضاً');
+          return;
+        }
+      }catch{
+        await Location.stopLocationUpdatesAsync(DRIVER_LOCATION_TASK).catch(()=>{});
+        await SecureStore.deleteItemAsync(ACTIVE_RIDE_KEY).catch(()=>{});
+        await SecureStore.deleteItemAsync(ACTIVE_DRIVER_KEY).catch(()=>{});
+      }
+    }
+    if(canShare())SN('مشاركة الموقع تعمل أثناء فتح التطبيق');
   }
 
   async function stopSharing(invalidate=true){
@@ -1212,7 +1282,7 @@ function Main() {
       cargo_description:cargo ? cargoDescription.trim() : null
     };
     const photo = cargo ? cargoPhoto : null;
-    const key = JSON.stringify([values,photo?.uri]);
+    const key = JSON.stringify([{...values,distance_km:undefined},photo?.uri]);
     if (submittedDraft.current?.key !== key)
       submittedDraft.current={key,id:Crypto.randomUUID(),photoUploaded:false};
     const draft = submittedDraft.current;
@@ -1224,12 +1294,48 @@ function Main() {
       draft.photoUploaded=true;
     }
 
-    const {error} = await db.from('rides').insert({...values,id:draft.id,cargo_photo_path:photoPath});
-    if (error) {
-      if (error.code!=='23505') throw error;
-      const existing = check(await db.from('rides').select('id').eq('id',draft.id).maybeSingle());
-      if (!existing) throw error;
+    const payload={...values,id:draft.id,cargo_photo_path:photoPath};
+    await SecureStore.setItemAsync(localKey('pendingRide'),JSON.stringify(payload));
+    setPendingRide(payload);
+    await sendPendingRide(payload, false);
+  }
+
+  async function sendPendingRide(payload, verifyFirst=true) {
+    if(currentAccount.current!==payload.passenger_id)return;
+    let confirmed=false;
+    if(verifyFirst){
+      const lookup=new AbortController();
+      const lookupTimeout=setTimeout(()=>lookup.abort(),8000);
+      try{
+        const {data,error}=await db.from('rides').select('id').eq('id',payload.id)
+          .abortSignal(lookup.signal).maybeSingle();
+        if(error)throw Error('تعذر التحقق من الطلب. أعد المحاولة عند تحسن الاتصال.');
+        confirmed=Boolean(data);
+      }finally{clearTimeout(lookupTimeout);}
     }
+    if(currentAccount.current!==payload.passenger_id)return;
+    if(!confirmed){
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),12000);
+      let response;
+      try{
+        response=await db.from('rides').insert(payload).abortSignal(controller.signal);
+      }catch{
+        throw Error('تعذر تأكيد إرسال الطلب. أعد المحاولة عند تحسن الاتصال.');
+      }finally{clearTimeout(timeout);}
+      if(response.error){
+        if(response.status>=400 && response.status<500 && response.status!==408 &&
+          response.status!==409 && response.status!==429){
+          await SecureStore.deleteItemAsync(localKey('pendingRide'));
+          if(currentAccount.current===payload.passenger_id)setPendingRide(null);
+          throw response.error;
+        }
+        throw Error('تعذر تأكيد إرسال الطلب. أعد المحاولة عند تحسن الاتصال.');
+      }
+    }
+    await SecureStore.deleteItemAsync(localKey('pendingRide'));
+    if(currentAccount.current!==payload.passenger_id)return;
+    setPendingRide(null);
     clearRideDraft();
     D('trips');
   }
@@ -1566,10 +1672,6 @@ function Main() {
                 {profile.role==='driver' &&
                  activeRide.driver_id===session.user.id && (
                   <>
-                    <Text style={s.body}>
-                      سيظهر موقعك للراكب أثناء الرحلة، حتى عند تصغير التطبيق أو إطفاء الشاشة. سيظهر إشعار دائم أثناء المشاركة.
-                    </Text>
-
                     <Button disabled={busy}
                       onPress={()=>run(sharing
                         ?stopSharing:startSharing)}>
@@ -1655,12 +1757,19 @@ function Main() {
                 </Button>
 
                 {nearby.status!=='idle' && (
-                  <View style={s.tripSummary}>
-                    <View style={s.optionRow}><Text style={[s.label,{flex:1}]}>المركبات المتاحة حول الانطلاق</Text><Pressable accessibilityRole="button" accessibilityLabel="تحديث المركبات القريبة" style={s.iconButton} onPress={nearby.refresh}><Ionicons name="refresh-outline" size={22} color={G}/></Pressable></View>
-                    {nearby.status==='ready'
-                      ? <View style={s.optionRow}><MaterialCommunityIcons name="rickshaw" size={19} color={G}/><Text style={s.body}>{nearbyCount('rickshaw')} ركشة</Text><MaterialCommunityIcons name="truck-cargo-container" size={19} color={G}/><Text style={s.body}>{nearbyCount('cargo_tuktuk')} تكتك شحن</Text></View>
-                      : <Text style={s.body}>{nearby.status==='loading' ? 'جاري تحديث المركبات القريبة…' : 'تعذر تحميل المركبات القريبة'}</Text>}
-                    {nearby.status==='ready'&&<Text style={s.caption}>آخر تحديث: {new Date(nearby.updatedAt).toLocaleTimeString()} • المواقع تقريبية لحماية خصوصية الكباتن.</Text>}
+                  <View style={s.optionRow}>
+                    <Text style={[s.caption,{flex:1}]}>
+                      {nearby.status==='ready'
+                        ? ((nearbyCount('rickshaw')||nearbyCount('cargo_tuktuk'))
+                          ? nearbyCount('rickshaw')+' ركشة · '+nearbyCount('cargo_tuktuk')+' تكتك شحن · مواقع تقريبية'
+                          : 'لا توجد مركبات متاحة بالقرب منك حالياً')
+                        : nearby.status==='loading' ? 'جاري البحث عن مركبات قريبة…'
+                        : nearby.rows.length ? 'آخر مركبات شوهدت · تعذر التحديث' : 'تعذر تحديث المركبات القريبة'}
+                    </Text>
+                    <Pressable accessibilityRole="button" accessibilityLabel="تحديث المركبات القريبة"
+                      style={s.iconButton} onPress={nearby.refresh}>
+                      <Ionicons name="refresh-outline" size={20} color={G}/>
+                    </Pressable>
                   </View>
                 )}
 
@@ -1733,9 +1842,13 @@ function Main() {
                   placeholder={estimate===null?undefined:String(estimate)} keyboardType="numeric"/>
 
                 {(!pickupPoint||!destPoint)&&<Text style={s.caption}>حدد الموقعين على الخريطة قبل الحجز.</Text>}
-                <Button disabled={busy||!pickupPoint||!destPoint||syncStatus==='error'||route.status==='loading'} onPress={()=>act(requestRide)}>
+                {pendingRide ? <View style={s.tripSummary}>
+                  <Text style={s.label}>طلب بانتظار التأكيد</Text>
+                  <Text style={s.caption}>{pendingRide.pickup} ← {pendingRide.destination}</Text>
+                  <Button disabled={busy} onPress={()=>run(async()=>{await sendPendingRide(pendingRide);void refresh();})}>إعادة إرسال الطلب</Button>
+                </View> : <Button disabled={busy||!draftReady||!pickupPoint||!destPoint} onPress={()=>run(async()=>{await requestRide();void refresh();})}>
                   اطلب مشوارك
-                </Button>
+                </Button>}
                 <Button secondary disabled={busy||!localReady} onPress={()=>setScheduleOpen(v=>!v)}>
                   {scheduleOpen?'إغلاق الموعد':'احفظ مشواراً لوقت لاحق'}
                 </Button>
@@ -1905,7 +2018,7 @@ function Main() {
           </>
         ):null}
 
-        <Text style={s.footer}>ARKAB • v1.0.0</Text>
+        <Text style={s.footer}>ARKAB • v{appConfig.expo.version}</Text>
       </ScrollView>
       {!!session && !!profile && <TabBar tab={tab} isDriver={profile.role==='driver'}
         onChange={key=>{D(key);if(key==='trips'||key==='notifications')refresh();}}/>}

@@ -10,38 +10,52 @@ export const coordinate = (lng,lat) => lng == null || lat == null ? null : [lng,
 export {estimateFare} from './pricingLogic';
 
 export function useNearbyVehicles(db, userId, pickup) {
-  const [result,setResult] = useState({rows:[],status:'idle',updatedAt:null});
-  const [refreshTick,setRefreshTick]=useState(0);
+  const [result,setResult] = useState({rows:[],status:'idle'});
+  const refreshRef=useRef(null);
   const [lng,lat] = pickup || [];
+  const key=userId && lat!=null && lng!=null ? [userId,lat,lng].join(':') : null;
+
   useEffect(()=>{
-    if (!userId || lat == null || lng == null) {
-      setResult({rows:[],status:'idle'});
-      return;
-    }
-    let cancelled = false;
-    let pending = false;
-    setResult({rows:[],status:'loading'});
-    async function refresh() {
-      if (pending || AppState.currentState !== 'active') return;
-      pending = true;
-      try {
-        const {data,error} = await db.rpc('nearby_driver_details',{p_lat:lat,p_lng:lng});
-        if (!cancelled) setResult(error ?
-          {rows:[],status:'error'} : {rows:(data || []).map(row=>({...row,vehicle_count:1})),status:'ready',updatedAt:Date.now()});
-      } catch {
-        if (!cancelled) setResult({rows:[],status:'error'});
-      } finally {
-        pending = false;
+    if(!key)return;
+    let cancelled=false;
+    let request=null;
+    setResult({key,rows:[],status:'loading'});
+    async function refresh(){
+      if(request || AppState.currentState!=='active')return;
+      request=new AbortController();
+      const timeout=setTimeout(()=>request.abort(),8000);
+      try{
+        const {data,error}=await db.rpc('nearby_driver_details',{p_lat:lat,p_lng:lng})
+          .abortSignal(request.signal);
+        if(error)throw error;
+        if(!cancelled)setResult({key,rows:data||[],status:'ready',updatedAt:Date.now()});
+      }catch{
+        if(!cancelled)setResult(previous=>({
+          key,status:'error',updatedAt:previous.updatedAt,
+          rows:previous.key===key && Date.now()-previous.updatedAt<45000 ? previous.rows : []
+        }));
+      }finally{
+        clearTimeout(timeout);
+        request=null;
       }
     }
-    refresh();
-    const timer = setInterval(refresh,20000);
-    const listener = AppState.addEventListener('change',state=>{
-      if (state === 'active') refresh();
+    refreshRef.current=refresh;
+    void refresh();
+    const timer=setInterval(refresh,20000);
+    const listener=AppState.addEventListener('change',state=>{
+      if(state==='active')void refresh();
     });
-    return ()=>{cancelled = true; clearInterval(timer); listener.remove();};
-  },[db,userId,lng,lat,refreshTick]);
-  return {...result,refresh:()=>setRefreshTick(v=>v+1)};
+    return ()=>{
+      cancelled=true;
+      request?.abort();
+      refreshRef.current=null;
+      clearInterval(timer);
+      listener.remove();
+    };
+  },[db,key,lng,lat]);
+
+  const visible=key && result.key===key ? result : {rows:[],status:key?'loading':'idle'};
+  return {...visible,refresh:()=>refreshRef.current?.()};
 }
 
 export function useAvailableDriverLocation(db, userId, onError) {
