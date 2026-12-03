@@ -18,7 +18,8 @@ Premium Modern, Arabic-first RTL, designed for Al Managil with a confident fores
 - Product decisions: Arabic RTL, clear hierarchy, generous spacing, restrained elevation, consistent radii.
 
 ## UX architecture
-- Passenger: map-first home, progressive booking, vehicle choice, offer comparison, live trip, rating.
+- Passenger: map-first home, route swap, progressive booking, vehicle choice, ranked offer comparison with fare deltas, live trip, rating.
+- Captain: availability, request inbox, current-offer visibility and editing, trip progress, earnings and history.
 - Captain: availability, request inbox, offer submission, trip progress, earnings and history.
 - Admin: overview, captains, rides, vehicles, pricing and finance, support.
 
