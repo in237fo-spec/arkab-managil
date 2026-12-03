@@ -888,10 +888,19 @@ function Main() {
         ):session && profile ? (
           <>
             <View style={s.hero}>
-              <Text style={s.heroTitle}>
-                أهلاً {profile.full_name}
+              <Text style={s.heroEyebrow}>
+                {profile.role==='driver'?'مساحة الكابتن':'مساحة الراكب'}
               </Text>
-              <Text style={s.muted}>وين ماشي اليوم؟</Text>
+              <Text style={s.heroTitle}>
+                أهلاً {profile.full_name||'بيك'}
+              </Text>
+              <Text style={s.heroDescription}>
+                {profile.role==='driver'
+                  ? !driver?.approved ? 'ملفك بانتظار اعتماد الإدارة'
+                    : driver.online ? 'أنت متاح لاستقبال طلبات جديدة'
+                    : 'حسابك جاهز، فعّل استقبال الطلبات عندما تكون مستعداً'
+                  : 'حدد نقطة انطلاقك ووجهتك، وتابع عروض الكباتن من مكان واحد'}
+              </Text>
             </View>
 
             <View style={[s.row,{flexWrap:'wrap'}]}>
@@ -1409,11 +1418,25 @@ const s=StyleSheet.create({
     borderRadius:theme.radius.xl,
     gap:8
   },
+  heroEyebrow:{
+    color:theme.colors.brandSoftText,
+    fontSize:12,
+    fontWeight:'700',
+    textAlign:'right',
+    letterSpacing:0.3
+  },
   heroTitle:{
     color:Y,
-    fontSize:26,
-    fontWeight:'bold',
+    fontSize:27,
+    fontWeight:'800',
     textAlign:'right'
+  },
+  heroDescription:{
+    color:theme.colors.white,
+    fontSize:14,
+    lineHeight:22,
+    textAlign:'right',
+    opacity:0.9
   },
   title:{
     color:G,
