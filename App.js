@@ -664,6 +664,20 @@ function Main() {
     DP(null); SH(false);
   }
 
+  function swapRoute() {
+    const previousPickup=pickupPoint;
+    const previousDestination=destPoint;
+    const previousPickupName=pickup;
+    const previousDestinationName=dest;
+    AP(previousDestination);
+    BP(previousPickup);
+    A(previousDestinationName);
+    B(previousPickupName);
+    setPickupNote('');
+    SEL('pickup');
+    MK(key=>key+1);
+  }
+
   function clearRideDraft() {
     A('');
     B('');
@@ -1089,14 +1103,33 @@ function Main() {
                   📍 استخدام موقعي الحالي
                 </Button>
 
-                <Field label="اسم مكان الانطلاق"
-                  value={pickup} onChangeText={A}/>
-
+                <View style={s.routeFields}>
+                  <View style={s.routeField}>
+                    <View style={s.routeMarker}><Text style={s.routeMarkerText}>1</Text></View>
+                    <View style={{flex:1}}>
+                      <Field label="مكان الانطلاق"
+                        value={pickup} onChangeText={A}
+                        placeholder="حدد مكان انطلاقك"/>
+                    </View>
+                  </View>
+                  <View style={s.routeSwapRow}>
+                    <View style={s.routeConnector}/>
+                    <Button secondary disabled={!pickupPoint||!destPoint}
+                      accessibilityLabel="تبديل مكان الانطلاق والوجهة"
+                      onPress={swapRoute}>⇅ تبديل الاتجاه</Button>
+                  </View>
+                  <View style={s.routeField}>
+                    <View style={[s.routeMarker,s.destinationMarker]}><Text style={s.routeMarkerText}>2</Text></View>
+                    <View style={{flex:1}}>
+                      <Field label="الوجهة"
+                        value={dest} onChangeText={B}
+                        placeholder="إلى أين تريد الذهاب؟"/>
+                    </View>
+                  </View>
+                </View>
                 <Field label="وصف مكان الالتقاء (اختياري)"
                   placeholder="مثلاً: بوابة السوق الغربية"
                   value={pickupNote} onChangeText={setPickupNote} maxLength={240}/>
-                <Field label="اسم الوجهة"
-                  value={dest} onChangeText={B}/>
 
                 <Button secondary={!forSomeone} onPress={()=>setForSomeone(value=>!value)}>
                   {forSomeone?'الطلب لشخص آخر ✓':'اطلب لزول تاني'}
@@ -1115,12 +1148,12 @@ function Main() {
                 </Text>
 
                 <View style={s.row}>
-                  <Button secondary={vehicle!=='rickshaw'}
+                  <Button secondary={vehicle!=='rickshaw'} selected={vehicle==='rickshaw'}
                     onPress={()=>V('rickshaw')}>
                     🛺 ركشة
                   </Button>
 
-                  <Button secondary={vehicle!=='cargo_tuktuk'}
+                  <Button secondary={vehicle!=='cargo_tuktuk'} selected={vehicle==='cargo_tuktuk'}
                     onPress={()=>V('cargo_tuktuk')}>
                     تكتك نقل
                   </Button>
@@ -1310,19 +1343,45 @@ function Main() {
                   </>
                 )}
 
-                {profile.role==='passenger' &&
-                 t.status==='requested' &&
-                 offers.filter(o=>o.ride_id===t.id)
-                   .map(o=>(
-                    <View key={o.id} style={s.offer}>
-                      <Text style={s.body}>{o.fare} ج.س</Text>
-                      <Button disabled={busy}
-                        onPress={()=>act(()=>rpc('accept_offer',{
-                          p_offer:o.id,
-                          p_expected_fare:o.fare
-                        }))}>قبول العرض</Button>
+                {profile.role==='passenger' && t.status==='requested' && (
+                  <View style={s.offersPanel}>
+                    <View style={s.offersHeading}>
+                      <View>
+                        <Text style={s.label}>عروض الكباتن</Text>
+                        <Text style={s.offerHint}>قارن الأسعار واختر العرض المناسب</Text>
+                      </View>
+                      <View style={s.offerCount}>
+                        <Text style={s.offerCountText}>{offers.filter(o=>o.ride_id===t.id).length}</Text>
+                      </View>
                     </View>
-                  ))}
+                    {!offers.some(o=>o.ride_id===t.id) ? (
+                      <Text style={s.body}>طلبك وصل للكباتن القريبين. ستظهر العروض هنا عند وصولها.</Text>
+                    ) : offers.filter(o=>o.ride_id===t.id)
+                      .slice()
+                      .sort((a,b)=>Number(a.fare)-Number(b.fare))
+                      .map((o,index)=>(
+                        <View key={o.id} style={s.offerCard}>
+                          <View style={s.offerTopline}>
+                            <Text style={s.offerRank}>{index===0?'أقل عرض':'عرض الكابتن '+(index+1)}</Text>
+                            <Text style={s.offerPrice}>{Number(o.fare).toLocaleString('ar')} ج.س</Text>
+                          </View>
+                          <Text style={s.offerHint}>
+                            {Number(o.fare)<Number(t.proposed_fare)
+                              ? 'أقل من أجرتك المقترحة بـ '+(Number(t.proposed_fare)-Number(o.fare)).toLocaleString('ar')+' ج.س'
+                              : Number(o.fare)>Number(t.proposed_fare)
+                                ? 'أعلى من أجرتك المقترحة بـ '+(Number(o.fare)-Number(t.proposed_fare)).toLocaleString('ar')+' ج.س'
+                                : 'مطابق للأجرة المقترحة'}
+                          </Text>
+                          <Button disabled={busy}
+                            accessibilityLabel={'قبول عرض بقيمة '+o.fare+' جنيه سوداني'}
+                            onPress={()=>act(()=>rpc('accept_offer',{
+                              p_offer:o.id,
+                              p_expected_fare:o.fare
+                            }))}>قبول العرض</Button>
+                        </View>
+                      ))}
+                  </View>
+                )}
 
                 {profile.role==='driver' &&
                  t.driver_id===session.user.id &&
@@ -1557,6 +1616,22 @@ const s=StyleSheet.create({
   driverAvatarFallback:{width:58,height:58,borderRadius:29,backgroundColor:G,alignItems:'center',justifyContent:'center'},
   driverInitial:{color:Y,fontSize:26,fontWeight:'bold'},
   rateBox:{padding:theme.spacing.md,backgroundColor:theme.colors.canvas,borderRadius:theme.radius.lg,gap:theme.spacing.sm},
+  routeFields:{gap:theme.spacing.sm},
+  routeField:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm},
+  routeMarker:{width:30,height:30,borderRadius:15,backgroundColor:G,alignItems:'center',justifyContent:'center',marginTop:20},
+  destinationMarker:{backgroundColor:theme.colors.destination},
+  routeMarkerText:{color:theme.colors.white,fontWeight:'800',fontSize:13},
+  routeSwapRow:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm,paddingRight:7},
+  routeConnector:{width:2,height:20,backgroundColor:theme.colors.border,marginHorizontal:14},
+  offersPanel:{gap:theme.spacing.md,padding:theme.spacing.md,backgroundColor:theme.colors.surfaceMuted,borderRadius:theme.radius.lg},
+  offersHeading:{flexDirection:'row-reverse',alignItems:'center',justifyContent:'space-between'},
+  offerHint:{fontSize:12,color:theme.colors.textMuted,textAlign:'right',lineHeight:18},
+  offerCount:{minWidth:30,height:30,paddingHorizontal:8,borderRadius:15,backgroundColor:theme.colors.brandTint,alignItems:'center',justifyContent:'center'},
+  offerCountText:{color:G,fontWeight:'800'},
+  offerCard:{gap:theme.spacing.sm,padding:theme.spacing.md,backgroundColor:theme.colors.surface,borderWidth:1,borderColor:theme.colors.border,borderRadius:theme.radius.md},
+  offerTopline:{flexDirection:'row-reverse',alignItems:'center',justifyContent:'space-between',gap:8},
+  offerRank:{fontSize:12,color:theme.colors.textMuted,fontWeight:'700'},
+  offerPrice:{fontSize:20,color:G,fontWeight:'800'},
   offer:{
     gap:theme.spacing.sm,
     padding:theme.spacing.md,
