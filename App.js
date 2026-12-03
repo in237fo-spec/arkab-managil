@@ -15,6 +15,7 @@ import * as Crypto from 'expo-crypto';
 import {coordinate,estimateFare,useNearbyVehicles,useAvailableDriverLocation,useRidePush} from './rideFeatures';
 import {Map, Camera, Marker} from '@maplibre/maplibre-react-native';
 import {createClient} from '@supabase/supabase-js';
+import PassengerDestination from './PassengerDestination';
 
 const G = '#06432D';
 const Y = '#FFB600';
@@ -84,6 +85,11 @@ const states = {
 const activeStates = [
   'accepted', 'arrived', 'in_progress'
 ];
+const passengerTabs = [
+  {id:'home',label:'الرئيسية'},
+  {id:'trips',label:'الرحلات'},
+  {id:'notifications',label:'الإشعارات'}
+];
 
 function check({data,error}) {
   if (error) throw error;
@@ -93,6 +99,7 @@ function check({data,error}) {
 function Button({children,onPress,secondary,disabled}) {
   return (
     <TouchableOpacity
+      accessibilityRole="button"
       disabled={disabled}
       onPress={onPress}
       style={[
@@ -113,6 +120,7 @@ function Field({
     <View style={{gap:6}}>
       <Text style={s.label}>{label}</Text>
       <TextInput
+        accessibilityLabel={label}
         style={s.input}
         value={value}
         onChangeText={onChangeText}
@@ -125,6 +133,20 @@ function Field({
       />
     </View>
   );
+}
+
+function RideOffers({rideId,offers,busy,onAccept,driverNames}) {
+  const current=offers.filter(offer=>offer.ride_id===rideId);
+  if (!current.length) return (
+    <Text accessibilityLiveRegion="polite" style={s.body}>بانتظار عروض الكباتن. ستظهر العروض هنا عند وصولها.</Text>
+  );
+  return current.map(offer=>(
+    <View key={offer.id} style={s.offer}>
+      <Text style={s.label}>{driverNames[offer.driver_id] || 'عرض الكابتن'}</Text>
+      <Text style={s.fare}>{Number(offer.fare).toLocaleString('ar-SD')} ج.س</Text>
+      <Button disabled={busy} onPress={()=>onAccept(offer)}>قبول العرض</Button>
+    </View>
+  ));
 }
 
 function distanceKm(a,b) {
@@ -240,6 +262,10 @@ function Main() {
   const [dest,B] = useState('');
   const [pickupPoint,AP] = useState(null);
   const [destPoint,BP] = useState(null);
+  const [bookingStep,setBookingStep] = useState('destination');
+  const [editingMap,setEditingMap] = useState(false);
+  const [showRideOptions,setShowRideOptions] = useState(false);
+  const scrollRef = useRef(null);
   const [selectPoint,SEL] = useState('pickup');
   const [mapKey,MK] = useState(0);
   const [vehicle,V] = useState('rickshaw');
@@ -259,6 +285,7 @@ function Main() {
 
   const [trips,U] = useState([]);
   const [offers,H] = useState([]);
+  const [offerDriverNames,setOfferDriverNames] = useState({});
   const [bid,J] = useState({});
   const [tab,D] = useState('home');
 
@@ -286,7 +313,11 @@ function Main() {
   const km = distanceKm(pickupPoint,destPoint);
   const estimate = estimateFare(pricing,vehicle,pickupPoint && destPoint ? km : null);
   const userId = session?.user.id;
-  const nearby = useNearbyVehicles(db,profile?.role==='passenger' && !activeRide && tab==='home' ? userId : null,pickupPoint || nearbyAnchor);
+  const passenger = profile?.role==='passenger';
+  const reviewing = passenger && !activeRide && tab==='home' && bookingStep==='review';
+  const showBookingMap = editingMap || !pickupPoint || !destPoint;
+  const waitingForOffers = passenger && activeRide?.status==='requested';
+  const nearby = useNearbyVehicles(db,reviewing ? userId : null,pickupPoint || nearbyAnchor);
   const nearbyCount = kind => nearby.rows.filter(row=>row.kind===kind)
     .reduce((total,row)=>total+row.vehicle_count,0);
   useAvailableDriverLocation(db,profile?.role==='driver' && driver?.approved && driver?.online && !activeRide ? userId : null,E);
@@ -294,11 +325,15 @@ function Main() {
   const orderedTrips = focusedRide
     ? [...trips.filter(ride=>ride.id===focusedRide),...trips.filter(ride=>ride.id!==focusedRide)]
     : trips;
+  const historyTrips = passenger ? orderedTrips.filter(ride=>ride.id!==activeRide?.id) : orderedTrips;
 
   function openRide(rideId) {
     setFocusedRide(rideId);
     D('trips');
   }
+  useEffect(()=>{
+    scrollRef.current?.scrollTo({y:0,animated:false});
+  },[tab,bookingStep,activeRide?.id,focusedRide]);
   useEffect(()=>{ if(profile?.contact_phone) SDriverPhone(profile.contact_phone); },[profile?.id]);
 
   useEffect(()=>{
@@ -424,16 +459,24 @@ function Main() {
           !own.some(o=>o.id===r.id))
       ]);
 
-      H(check(await db.from('ride_offers')
+      const receivedOffers=check(await db.from('ride_offers')
         .select('*')
         .order('created_at',{ascending:false})
-        .limit(100)));
+        .limit(100));
+      H(receivedOffers);
 
       const active=own.find(r=>
         activeStates.includes(r.status) || (p.role==='passenger' && r.status==='requested')
       );
 
       AR(active || null);
+      if (p.role==='passenger' && active?.status==='requested') {
+        const drivers=[...new Set(receivedOffers.filter(offer=>offer.ride_id===active.id).map(offer=>offer.driver_id).filter(Boolean))];
+        if (drivers.length) {
+          const {data:names}=await db.from('profiles').select('id,full_name').in('id',drivers);
+          setOfferDriverNames(Object.fromEntries((names || []).map(person=>[person.id,person.full_name])));
+        }
+      }
       if (p.role==='driver') {
         const running=await Location.hasStartedLocationUpdatesAsync(DRIVER_LOCATION_TASK).catch(()=>false);
         const storedRideId=await SecureStore.getItemAsync(ACTIVE_RIDE_KEY);
@@ -477,6 +520,21 @@ function Main() {
   const rpc=(name,args)=>
     db.rpc(name,args).then(check);
 
+  const acceptOffer=offer=>act(()=>rpc('accept_offer',{
+    p_offer:offer.id,p_expected_fare:offer.fare
+  }));
+
+  function signOut() {
+    return run(async()=>{
+      await stopSharing();
+      if (driver?.approved && driver?.online) {
+        await db.from('drivers').update({online:false}).eq('id',userId);
+      }
+      await push.unregister().catch(()=>{});
+      check(await db.auth.signOut());
+    });
+  }
+
   useEffect(()=>{
     db.auth.getSession().then(({data,error})=>{
       if(error) E(error.message);
@@ -497,6 +555,7 @@ function Main() {
         DP(null);
         U([]);
         H([]);
+        setOfferDriverNames({});
         SD(null);
         SV([]);
         setNotifications([]);
@@ -657,6 +716,9 @@ function Main() {
   }
 
   function clearRideDraft() {
+    setBookingStep('destination');
+    setEditingMap(false);
+    setShowRideOptions(false);
     A('');
     B('');
     AP(null);
@@ -675,13 +737,31 @@ function Main() {
     clearRideDraft();
     A(ride.pickup);
     B(ride.destination);
-    AP(coordinate(ride.pickup_lng,ride.pickup_lat));
-    BP(coordinate(ride.destination_lng,ride.destination_lat));
+    const start=coordinate(ride.pickup_lng,ride.pickup_lat);
+    const end=coordinate(ride.destination_lng,ride.destination_lat);
+    AP(start);
+    BP(end);
+    SEL(end ? 'pickup' : 'dest');
+    setEditingMap(!start || !end);
     V(ride.vehicle_kind);
     setPickupNote(ride.pickup_note || '');
+    setShowRideOptions(Boolean(ride.pickup_note));
     setCargoDescription(ride.cargo_description || '');
     MK(key=>key+1);
+    setBookingStep('review');
     D('home');
+  }
+
+  function reviewDestination(ride) {
+    const end=ride ? coordinate(ride.destination_lng,ride.destination_lat) : destPoint;
+    if (ride) {
+      B(ride.destination.trim());
+      BP(end);
+      if (dest !== ride.destination || end?.[0] !== destPoint?.[0] || end?.[1] !== destPoint?.[1]) Q('');
+    } else B(dest.trim());
+    SEL(end ? 'pickup' : 'dest');
+    setEditingMap(!pickupPoint || !end);
+    setBookingStep('review');
   }
 
   async function chooseCargoPhoto() {
@@ -729,14 +809,19 @@ function Main() {
       draft.photoUploaded=true;
     }
 
-    const {error} = await db.from('rides').insert({...values,id:draft.id,cargo_photo_path:photoPath});
+    const ride = {...values,id:draft.id,cargo_photo_path:photoPath};
+    const {error} = await db.from('rides').insert(ride);
+    let confirmedRide = {...ride,status:'requested'};
     if (error) {
       if (error.code!=='23505') throw error;
-      const existing = check(await db.from('rides').select('id').eq('id',draft.id).maybeSingle());
+      const existing = check(await db.from('rides').select('*').eq('id',draft.id).maybeSingle());
       if (!existing) throw error;
+      confirmedRide = existing;
     }
+    U(previous=>[confirmedRide,...previous.filter(item=>item.id!==draft.id)]);
+    if (confirmedRide.status==='requested' || activeStates.includes(confirmedRide.status)) AR(confirmedRide);
     clearRideDraft();
-    D('trips');
+    openRide(draft.id);
   }
 
   async function chooseDriverAvatar(){
@@ -759,20 +844,24 @@ function Main() {
       <StatusBar barStyle="dark-content"/>
 
       <ScrollView
+        ref={scrollRef}
         contentContainerStyle={s.page}
         keyboardShouldPersistTaps="handled">
 
-        <View style={s.header}>
+        <View style={[s.header,passenger && s.passengerHeader]}>
+          {passenger && <Image source={require('./assets/logo.png')} style={s.passengerLogo}/>}
           <View>
             <Text style={s.brand}>أركب | ARKAB</Text>
-            <Text style={s.muted}>
-              المناقل • مشوارك بقى أسهل
-            </Text>
+            <Text style={s.muted}>{passenger ? 'المناقل' : 'المناقل • مشوارك بقى أسهل'}</Text>
           </View>
 
-          <Image
+          {passenger ? (
+            <TouchableOpacity accessibilityRole="button" disabled={busy} style={s.signOut} onPress={signOut}>
+              <Text style={s.muted}>خروج</Text>
+            </TouchableOpacity>
+          ) : <Image
             source={require('./assets/logo.png')}
-            style={s.logo}/>
+            style={s.logo}/>}
         </View>
 
         {!!err && <Text style={s.error}>{err}</Text>}
@@ -879,14 +968,14 @@ function Main() {
 
         ):session && profile ? (
           <>
-            <View style={s.hero}>
+            {!passenger && <View style={s.hero}>
               <Text style={s.heroTitle}>
                 أهلاً {profile.full_name}
               </Text>
               <Text style={s.muted}>وين ماشي اليوم؟</Text>
-            </View>
+            </View>}
 
-            <View style={[s.row,{flexWrap:'wrap'}]}>
+            {!passenger && <View style={[s.row,{flexWrap:'wrap'}]}>
               <Button secondary={tab!=='home'}
                 onPress={()=>D('home')}>الرئيسية</Button>
 
@@ -897,16 +986,8 @@ function Main() {
 
               <Button secondary={tab!=='notifications'}
                 onPress={()=>{D('notifications');refresh();}}>الإشعارات</Button>
-              <Button secondary disabled={busy}
-                onPress={()=>run(async()=>{
-                  await stopSharing();
-                  if (driver?.approved && driver?.online) {
-                    await db.from('drivers').update({online:false}).eq('id',userId);
-                  }
-                  await push.unregister().catch(()=>{});
-                  check(await db.auth.signOut());
-                })}>خروج</Button>
-            </View>
+              <Button secondary disabled={busy} onPress={signOut}>خروج</Button>
+            </View>}
 
             {tab==='notifications' && (
               <View style={s.card}>
@@ -934,11 +1015,15 @@ function Main() {
 
             {activeRide && tab!=='notifications' && (
               <View style={s.card}>
-                <Text style={s.title}>متابعة الرحلة</Text>
+                <Text style={s.title}>{waitingForOffers ? 'عروض الكباتن' : 'متابعة الرحلة'}</Text>
 
-                <Text style={s.body}>
+                {!waitingForOffers && <Text style={s.body}>
                   {states[activeRide.status]}
-                </Text>
+                </Text>}
+                {waitingForOffers && (
+                  <RideOffers rideId={activeRide.id} offers={offers} busy={busy} driverNames={offerDriverNames}
+                    onAccept={acceptOffer}/>
+                )}
                 <View style={s.tripSummary}>
                   <Text style={s.body}>📍 الانطلاق: {activeRide.pickup}</Text>
                   <Text style={s.body}>🏁 الوجهة: {activeRide.destination}</Text>
@@ -977,12 +1062,12 @@ function Main() {
                   driver={driverPoint}
                 />
 
-                <Text style={s.body}>
+                {!waitingForOffers && <Text style={s.body}>
                   {driverPoint ?
                     'آخر تحديث لموقع الكابتن: '+
                     new Date(locationTime).toLocaleTimeString():
                     'لا يوجد موقع مباشر حديث'}
-                </Text>
+                </Text>}
 
                 {profile.role==='driver' &&
                  activeRide.driver_id===session.user.id && (
@@ -1006,20 +1091,81 @@ function Main() {
               </View>
             )}
 
-            {profile.role==='passenger' &&
-             tab==='home' && !activeRide && (
+            {passenger && tab==='home' && !activeRide && bookingStep==='destination' && (
+              <PassengerDestination destination={dest} savedRides={savedRides} trips={trips}
+                passengerId={userId} busy={busy}
+                onChangeDestination={value=>{
+                  B(value);
+                  BP(null);
+                  Q('');
+                }}
+                onContinue={()=>reviewDestination()}
+                onRecentRide={reviewDestination} onSavedRide={repeatRide}/>
+            )}
+            {reviewing && (
               <View style={s.card}>
-                <Text style={s.title}>احجز مشوارك</Text>
-                {!!savedRides.length && (
-                  <View style={s.tripSummary}>
-                    <Text style={s.label}>المشاوير المحفوظة</Text>
-                    {savedRides.map(ride=>(
-                      <Button key={ride.id} secondary disabled={busy} onPress={()=>repeatRide(ride)}>
-                        {ride.pickup} ← {ride.destination}
-                      </Button>
-                    ))}
+                <View style={s.reviewHeader}>
+                  <Text style={s.title} accessibilityRole="header">راجع مشوارك</Text>
+                  <TouchableOpacity accessibilityRole="button" style={s.textAction} disabled={busy}
+                    onPress={()=>setBookingStep('destination')}>
+                    <Text style={s.buttonText}>تغيير الوجهة</Text>
+                  </TouchableOpacity>
+                </View>
+                <Field label="الوجهة" value={dest} onChangeText={value=>{
+                  B(value); BP(null); SEL('dest'); setEditingMap(true);
+                }}/>
+                <Field label="مكان الانطلاق" value={pickup} onChangeText={value=>{
+                  A(value); AP(null); SEL('pickup'); setEditingMap(true);
+                }}/>
+                {pickupPoint && destPoint &&
+                  <Button secondary disabled={busy} onPress={()=>setEditingMap(!editingMap)}>
+                    {editingMap ? 'إخفاء الخريطة' : 'تعديل النقطتين على الخريطة'}
+                  </Button>}
+                {showBookingMap && <>
+                  <Text style={s.label}>{selectPoint==='dest' ? 'اضغط على الخريطة لتحديد الوجهة' : 'اضغط على الخريطة لتحديد مكان الانطلاق'}</Text>
+                  <View style={s.row}>
+                    <Button secondary={selectPoint!=='pickup'}
+                      onPress={()=>SEL('pickup')}>
+                      الانطلاق
+                    </Button>
+
+                    <Button secondary={selectPoint!=='dest'}
+                      onPress={()=>SEL('dest')}>
+                      الوجهة
+                    </Button>
                   </View>
-                )}
+
+                  <RideMap key={mapKey}
+                    nearby={nearby.rows}
+                    nearbyAnchor={nearbyAnchor}
+                    pickup={pickupPoint}
+                    destination={destPoint}
+                    onSelect={p=>{
+                      if(selectPoint==='pickup'){
+                        AP(p);
+                        if (!pickup.trim() || pickup==='موقعي الحالي') A('نقطة الانطلاق على الخريطة');
+                        if (!destPoint) SEL('dest');
+                      }else{
+                        BP(p);
+                        if (!dest.trim()) B('الوجهة على الخريطة');
+                        if (!pickupPoint) SEL('pickup');
+                      }
+                    }}/>
+
+                  <Button secondary disabled={busy}
+                    onPress={()=>run(async()=>{
+                      const point=await getGPS();
+                      AP(point);
+                      setNearbyAnchor(point);
+                      A('موقعي الحالي');
+                      SEL('dest');
+                      MK(v=>v+1);
+                    })}>
+                    📍 استخدام موقعي الحالي
+                  </Button>
+
+                </>}
+
                 {nearby.status!=='idle' && (
                   <View style={s.tripSummary}>
                     <Text style={s.label}>المركبات المتاحة حول الانطلاق</Text>
@@ -1029,58 +1175,16 @@ function Main() {
                   </View>
                 )}
 
-                <View style={s.row}>
-                  <Button secondary={selectPoint!=='pickup'}
-                    onPress={()=>SEL('pickup')}>
-                    الانطلاق
-                  </Button>
-
-                  <Button secondary={selectPoint!=='dest'}
-                    onPress={()=>SEL('dest')}>
-                    الوجهة
-                  </Button>
-                </View>
-
-                <RideMap key={mapKey}
-                  nearby={nearby.rows}
-                  nearbyAnchor={nearbyAnchor}
-                  pickup={pickupPoint}
-                  destination={destPoint}
-                  onSelect={p=>{
-                    if(selectPoint==='pickup'){
-                      AP(p);
-                      A('نقطة انطلاق مختارة');
-                      SEL('dest');
-                    }else{
-                      BP(p);
-                      B('وجهة مختارة');
-                    }
-                  }}/>
-
-                <Button secondary disabled={busy}
-                  onPress={()=>run(async()=>{
-                    const point=await getGPS();
-                    AP(point);
-                    setNearbyAnchor(point);
-                    A('موقعي الحالي');
-                    SEL('dest');
-                    MK(v=>v+1);
-                  })}>
-                  📍 استخدام موقعي الحالي
+                <Button secondary onPress={()=>setShowRideOptions(value=>!value)}>
+                  {showRideOptions ? 'إخفاء خيارات المشوار' : 'خيارات المشوار'}
                 </Button>
-
-                <Field label="اسم مكان الانطلاق"
-                  value={pickup} onChangeText={A}/>
-
-                <Field label="وصف مكان الالتقاء (اختياري)"
-                  placeholder="مثلاً: بوابة السوق الغربية"
-                  value={pickupNote} onChangeText={setPickupNote} maxLength={240}/>
-                <Field label="اسم الوجهة"
-                  value={dest} onChangeText={B}/>
-
-                <Button secondary={!forSomeone} onPress={()=>setForSomeone(value=>!value)}>
-                  {forSomeone?'الطلب لشخص آخر ✓':'اطلب لزول تاني'}
-                </Button>
+                {showRideOptions && <>
+                  <Field label="وصف مكان الالتقاء (اختياري)" placeholder="مثلاً: بوابة السوق الغربية"
+                    value={pickupNote} onChangeText={setPickupNote} maxLength={240}/>
+                  <Button secondary={!forSomeone} onPress={()=>setForSomeone(value=>!value)}>
+                    {forSomeone?'الطلب لشخص آخر ✓':'اطلب لزول تاني'}
+                  </Button>
+                </>}
                 {forSomeone && <Field label="رقم هاتف الشخص المنتظر" value={recipientPhone}
                   onChangeText={setRecipientPhone} keyboardType="phone-pad" maxLength={13}/>}
 
@@ -1127,7 +1231,7 @@ function Main() {
                   placeholder={estimate===null?undefined:String(estimate)} keyboardType="numeric"/>
 
                 <Button disabled={busy} onPress={()=>act(requestRide)}>
-                  اطلب مشوارك
+                  اطلب عروض الكباتن
                 </Button>
               </View>
             )}
@@ -1208,13 +1312,13 @@ function Main() {
               </View>
             )}
 
-            {tab!=='notifications' && <>
+            {(tab==='trips' || (!passenger && tab==='home')) && !(passenger && activeRide && !historyTrips.length) && <>
             <Text style={s.title}>الرحلات</Text>
 
-            {!trips.length &&
+            {!historyTrips.length &&
               <Text style={s.body}>لا توجد رحلات حالياً</Text>}
 
-            {orderedTrips.map(t=>(
+            {historyTrips.map(t=>(
               <View key={t.id} style={s.card}>
                 <Text style={s.label}>
                   {states[t.status]}
@@ -1285,19 +1389,8 @@ function Main() {
                   </>
                 )}
 
-                {profile.role==='passenger' &&
-                 t.status==='requested' &&
-                 offers.filter(o=>o.ride_id===t.id)
-                   .map(o=>(
-                    <View key={o.id} style={s.offer}>
-                      <Text style={s.body}>{o.fare} ج.س</Text>
-                      <Button disabled={busy}
-                        onPress={()=>act(()=>rpc('accept_offer',{
-                          p_offer:o.id,
-                          p_expected_fare:o.fare
-                        }))}>قبول العرض</Button>
-                    </View>
-                  ))}
+                {passenger && t.status==='requested' && t.id!==activeRide?.id &&
+                  <RideOffers rideId={t.id} offers={offers} busy={busy} driverNames={offerDriverNames} onAccept={acceptOffer}/>}
 
                 {profile.role==='driver' &&
                  t.driver_id===session.user.id &&
@@ -1336,8 +1429,22 @@ function Main() {
           </>
         ):null}
 
-        <Text style={s.footer}>ARKAB • v0.6</Text>
+        {!passenger && <Text style={s.footer}>ARKAB • v0.6</Text>}
       </ScrollView>
+      {passenger && <View style={s.passengerTabs}>
+        {passengerTabs.map(item=>(
+          <TouchableOpacity key={item.id} accessibilityRole="tab"
+            accessibilityState={{selected:tab===item.id}} disabled={busy}
+            style={[s.passengerTab,tab===item.id && s.selectedTab]}
+            onPress={()=>{
+              setFocusedRide(null);
+              D(item.id);
+              if (item.id!=='home') refresh();
+            }}>
+            <Text style={s.buttonText}>{item.label}</Text>
+          </TouchableOpacity>
+        ))}
+      </View>}
     </SafeAreaView>
   );
 }
@@ -1351,6 +1458,14 @@ export default function App(){
 }
 
 const s=StyleSheet.create({
+  passengerHeader:{paddingVertical:10,paddingHorizontal:16,direction:'rtl',flexDirection:'row',justifyContent:'flex-start',gap:10},
+  passengerLogo:{width:44,height:44,borderRadius:9,resizeMode:'contain',backgroundColor:'#fff'},
+  signOut:{flex:1,minHeight:44,alignItems:'flex-end',justifyContent:'center'},
+  passengerTabs:{direction:'rtl',flexDirection:'row',gap:4,padding:6,borderTopWidth:1,borderColor:'#DCE5DC',backgroundColor:'#fff'},
+  passengerTab:{flex:1,minHeight:48,alignItems:'center',justifyContent:'center',borderRadius:12},
+  selectedTab:{backgroundColor:'#E4EFE8'},
+  reviewHeader:{direction:'rtl',flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:8},
+  textAction:{minHeight:44,justifyContent:'center',paddingHorizontal:8},
   cargoPhoto:{width:'100%',height:160,borderRadius:12,resizeMode:'contain'},
   safe:{
     flex:1,
