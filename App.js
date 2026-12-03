@@ -286,6 +286,7 @@ function Main() {
   const [ratingDraft,RD] = useState({});
   const [driverPoint,DP] = useState(null);
   const [locationTime,LT] = useState(0);
+  const [locationState,setLocationState] = useState('waiting');
   const [sharing,SH] = useState(false);
   const watchRef = useRef(null);
   const sharingRef = useRef(false);
@@ -564,6 +565,7 @@ function Main() {
     stopTracking();
     DP(null);
     LT(0);
+    setLocationState('waiting');
 
     if(!activeRide || !session) return;
 
@@ -578,15 +580,32 @@ function Main() {
 
       if(cancelled) return;
 
-      if(error || !data ||
-        Date.now()-Date.parse(data.updated_at)>45000){
+      if(error){
         DP(null);
-        LT(0);
+        setLocationState('error');
         return;
       }
-
+      if(!data){
+        DP(null);
+        LT(0);
+        setLocationState('waiting');
+        return;
+      }
+      const updatedAt=Date.parse(data.updated_at);
+      if(!Number.isFinite(updatedAt)){
+        DP(null);
+        LT(0);
+        setLocationState('error');
+        return;
+      }
+      LT(updatedAt);
+      if(Date.now()-updatedAt>45000){
+        DP(null);
+        setLocationState('stale');
+        return;
+      }
       DP([data.longitude,data.latitude]);
-      LT(Date.parse(data.updated_at));
+      setLocationState('live');
     }
 
     readLocation();
@@ -1011,12 +1030,30 @@ function Main() {
                   driver={driverPoint}
                 />
 
-                <Text style={s.body}>
-                  {driverPoint ?
-                    'آخر تحديث لموقع الكابتن: '+
-                    new Date(locationTime).toLocaleTimeString():
-                    'لا يوجد موقع مباشر حديث'}
-                </Text>
+                <View style={s.locationStatusCard}>
+                  <View style={[s.locationStatusDot,
+                    locationState==='live'&&s.locationLive,
+                    locationState==='stale'&&s.locationStale,
+                    locationState==='error'&&s.locationError]}/>
+                  <View style={{flex:1,gap:3}}>
+                    <Text style={s.locationStatusTitle}>
+                      {locationState==='live'?'موقع الكابتن مباشر':
+                        locationState==='stale'?'آخر موقع معروف قديم':
+                        locationState==='error'?'تعذر تحديث موقع الكابتن':
+                        'بانتظار أول تحديث للموقع'}
+                    </Text>
+                    <Text style={s.locationStatusText}>
+                      {locationState==='live'
+                        ? 'آخر تحديث '+new Date(locationTime).toLocaleTimeString()
+                        : locationState==='stale' && locationTime
+                          ? 'آخر إشارة وصلت '+new Date(locationTime).toLocaleTimeString()+' — لا نعرضها كموقع مباشر'
+                          : locationState==='error'
+                            ? 'تحقق من اتصال الإنترنت وحاول تحديث الرحلة'
+                            : 'سيظهر موقع الكابتن هنا عند بدء مشاركة الموقع'}
+                    </Text>
+                  </View>
+                  {locationState==='live'&&<Text style={s.locationLiveLabel}>مباشر</Text>}
+                </View>
 
                 {profile.role==='driver' &&
                  activeRide.driver_id===session.user.id && (
@@ -1629,6 +1666,14 @@ const s=StyleSheet.create({
   driverAvatarFallback:{width:58,height:58,borderRadius:29,backgroundColor:G,alignItems:'center',justifyContent:'center'},
   driverInitial:{color:Y,fontSize:26,fontWeight:'bold'},
   rateBox:{padding:theme.spacing.md,backgroundColor:theme.colors.canvas,borderRadius:theme.radius.lg,gap:theme.spacing.sm},
+  locationStatusCard:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm,padding:theme.spacing.md,borderRadius:theme.radius.lg,backgroundColor:theme.colors.surfaceMuted,borderWidth:1,borderColor:theme.colors.border},
+  locationStatusDot:{width:10,height:10,borderRadius:5,backgroundColor:theme.colors.disabled},
+  locationLive:{backgroundColor:theme.colors.success},
+  locationStale:{backgroundColor:theme.colors.warning},
+  locationError:{backgroundColor:theme.colors.danger},
+  locationStatusTitle:{fontSize:14,fontWeight:'800',color:theme.colors.text,textAlign:'right'},
+  locationStatusText:{fontSize:12,color:theme.colors.textMuted,lineHeight:18,textAlign:'right'},
+  locationLiveLabel:{fontSize:11,fontWeight:'800',color:theme.colors.success},
   routeFields:{gap:theme.spacing.sm},
   routeField:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm},
   routeMarker:{width:30,height:30,borderRadius:15,backgroundColor:G,alignItems:'center',justifyContent:'center',marginTop:20},
