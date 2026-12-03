@@ -1,6 +1,6 @@
 {
   "name": "arkab",
-  "version": "0.6.0",
+  "version": "1.0.2",
   "private": true,
   "main": "expo/AppEntry",
   "scripts": {
