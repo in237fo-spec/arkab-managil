@@ -190,10 +190,10 @@ function RideMap({
           color={G} label="1"/>
 
         <Pin id="destination" point={destination}
-          color="#D84315" label="2"/>
+          color={theme.colors.destination} label="2"/>
 
         <Pin id="driver" point={driver}
-          color="#1565C0" label="🛺"/>
+          color={theme.colors.info} label="🛺"/>
       </Map>
 
       <Text style={s.attribution}>
