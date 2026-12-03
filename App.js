@@ -1,7 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import React, {useState, useEffect, useRef} from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity,
+  View, Text, TextInput, TouchableOpacity, Pressable,
   ScrollView, Image, StyleSheet,
   ActivityIndicator, StatusBar, AppState, Linking, Alert
 } from 'react-native';
@@ -16,8 +16,10 @@ import {coordinate,estimateFare,useNearbyVehicles,useAvailableDriverLocation,use
 import {Map, Camera, Marker} from '@maplibre/maplibre-react-native';
 import {createClient} from '@supabase/supabase-js';
 
-const G = '#06432D';
-const Y = '#FFB600';
+import {theme} from './theme';
+
+const G = theme.colors.brand;
+const Y = theme.colors.accent;
 const CENTER = [32.98, 14.25];
 
 const db = createClient(
@@ -90,18 +92,23 @@ function check({data,error}) {
   return data;
 }
 
-function Button({children,onPress,secondary,disabled}) {
+function Button({children,onPress,secondary,disabled,selected,accessibilityLabel}) {
   return (
-    <TouchableOpacity
+    <Pressable
       disabled={disabled}
       onPress={onPress}
-      style={[
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{disabled:!!disabled,selected:!!selected}}
+      style={({pressed})=>[
         s.button,
         secondary && s.secondary,
-        disabled && {opacity:0.5}
+        selected && s.buttonSelected,
+        disabled && s.buttonDisabled,
+        pressed && !disabled && s.buttonPressed
       ]}>
-      <Text style={s.buttonText}>{children}</Text>
-    </TouchableOpacity>
+      <Text style={[s.buttonText,secondary && s.secondaryText]}>{children}</Text>
+    </Pressable>
   );
 }
 
@@ -122,6 +129,7 @@ function Field({
         maxLength={maxLength}
         autoCapitalize="none"
         autoCorrect={false}
+        accessibilityLabel={label}
       />
     </View>
   );
@@ -148,7 +156,7 @@ function Pin({id,point,color,label}) {
   return (
     <Marker id={id} lngLat={point}>
       <View style={[s.pin,{backgroundColor:color}]}>
-        <Text style={{color:'#fff',fontWeight:'bold'}}>
+        <Text style={{color:theme.colors.white,fontWeight:'bold'}}>
           {label}
         </Text>
       </View>
@@ -181,17 +189,17 @@ function RideMap({
           <Pin key={cell.kind+'-'+cell.lat+'-'+cell.lng}
             id={'nearby-'+cell.kind+'-'+cell.lat+'-'+cell.lng}
             point={[cell.lng,cell.lat]}
-            color={cell.kind==='rickshaw'?'#246D52':'#915319'}
+            color={cell.kind==='rickshaw'?theme.colors.brandMid:theme.colors.cargo}
             label={(cell.kind==='rickshaw'?'🛺':'📦')+(cell.vehicle_count>1?' '+cell.vehicle_count:'')}/>
         ))}
         <Pin id="pickup" point={pickup}
           color={G} label="1"/>
 
         <Pin id="destination" point={destination}
-          color="#D84315" label="2"/>
+          color={theme.colors.destination} label="2"/>
 
         <Pin id="driver" point={driver}
-          color="#1565C0" label="🛺"/>
+          color={theme.colors.info} label="🛺"/>
       </Map>
 
       <Text style={s.attribution}>
@@ -278,6 +286,7 @@ function Main() {
   const [ratingDraft,RD] = useState({});
   const [driverPoint,DP] = useState(null);
   const [locationTime,LT] = useState(0);
+  const [locationState,setLocationState] = useState('waiting');
   const [sharing,SH] = useState(false);
   const watchRef = useRef(null);
   const sharingRef = useRef(false);
@@ -556,6 +565,7 @@ function Main() {
     stopTracking();
     DP(null);
     LT(0);
+    setLocationState('waiting');
 
     if(!activeRide || !session) return;
 
@@ -570,15 +580,32 @@ function Main() {
 
       if(cancelled) return;
 
-      if(error || !data ||
-        Date.now()-Date.parse(data.updated_at)>45000){
+      if(error){
         DP(null);
-        LT(0);
+        setLocationState('error');
         return;
       }
-
+      if(!data){
+        DP(null);
+        LT(0);
+        setLocationState('waiting');
+        return;
+      }
+      const updatedAt=Date.parse(data.updated_at);
+      if(!Number.isFinite(updatedAt)){
+        DP(null);
+        LT(0);
+        setLocationState('error');
+        return;
+      }
+      LT(updatedAt);
+      if(Date.now()-updatedAt>45000){
+        DP(null);
+        setLocationState('stale');
+        return;
+      }
       DP([data.longitude,data.latitude]);
-      LT(Date.parse(data.updated_at));
+      setLocationState('live');
     }
 
     readLocation();
@@ -654,6 +681,20 @@ function Main() {
       if(error) E(error.message);
     }
     DP(null); SH(false);
+  }
+
+  function swapRoute() {
+    const previousPickup=pickupPoint;
+    const previousDestination=destPoint;
+    const previousPickupName=pickup;
+    const previousDestinationName=dest;
+    AP(previousDestination);
+    BP(previousPickup);
+    A(previousDestinationName);
+    B(previousPickupName);
+    setPickupNote('');
+    SEL('pickup');
+    MK(key=>key+1);
   }
 
   function clearRideDraft() {
@@ -880,22 +921,31 @@ function Main() {
         ):session && profile ? (
           <>
             <View style={s.hero}>
-              <Text style={s.heroTitle}>
-                أهلاً {profile.full_name}
+              <Text style={s.heroEyebrow}>
+                {profile.role==='driver'?'مساحة الكابتن':'مساحة الراكب'}
               </Text>
-              <Text style={s.muted}>وين ماشي اليوم؟</Text>
+              <Text style={s.heroTitle}>
+                أهلاً {profile.full_name||'بيك'}
+              </Text>
+              <Text style={s.heroDescription}>
+                {profile.role==='driver'
+                  ? !driver?.approved ? 'ملفك بانتظار اعتماد الإدارة'
+                    : driver.online ? 'أنت متاح لاستقبال طلبات جديدة'
+                    : 'حسابك جاهز، فعّل استقبال الطلبات عندما تكون مستعداً'
+                  : 'حدد نقطة انطلاقك ووجهتك، وتابع عروض الكباتن من مكان واحد'}
+              </Text>
             </View>
 
             <View style={[s.row,{flexWrap:'wrap'}]}>
-              <Button secondary={tab!=='home'}
+              <Button secondary={tab!=='home'} selected={tab==='home'}
                 onPress={()=>D('home')}>الرئيسية</Button>
 
-              <Button secondary={tab!=='trips'}
+              <Button secondary={tab!=='trips'} selected={tab==='trips'}
                 onPress={()=>{D('trips');refresh();}}>
                 الرحلات
               </Button>
 
-              <Button secondary={tab!=='notifications'}
+              <Button secondary={tab!=='notifications'} selected={tab==='notifications'}
                 onPress={()=>{D('notifications');refresh();}}>الإشعارات</Button>
               <Button secondary disabled={busy}
                 onPress={()=>run(async()=>{
@@ -923,6 +973,9 @@ function Main() {
                 {!notifications.length && <Text style={s.body}>لا توجد إشعارات حالياً</Text>}
                 {notifications.map(item=>(
                   <TouchableOpacity key={item.id} style={s.tripSummary} disabled={!item.ride_id}
+                    accessibilityRole="button"
+                    accessibilityLabel={'إشعار: '+item.title}
+                    accessibilityState={{disabled:!item.ride_id}}
                     onPress={()=>openRide(item.ride_id)}>
                     <Text style={s.label}>{item.title}</Text>
                     <Text style={s.body}>{item.body}</Text>
@@ -977,12 +1030,30 @@ function Main() {
                   driver={driverPoint}
                 />
 
-                <Text style={s.body}>
-                  {driverPoint ?
-                    'آخر تحديث لموقع الكابتن: '+
-                    new Date(locationTime).toLocaleTimeString():
-                    'لا يوجد موقع مباشر حديث'}
-                </Text>
+                <View style={s.locationStatusCard}>
+                  <View style={[s.locationStatusDot,
+                    locationState==='live'&&s.locationLive,
+                    locationState==='stale'&&s.locationStale,
+                    locationState==='error'&&s.locationError]}/>
+                  <View style={{flex:1,gap:3}}>
+                    <Text style={s.locationStatusTitle}>
+                      {locationState==='live'?'موقع الكابتن مباشر':
+                        locationState==='stale'?'آخر موقع معروف قديم':
+                        locationState==='error'?'تعذر تحديث موقع الكابتن':
+                        'بانتظار أول تحديث للموقع'}
+                    </Text>
+                    <Text style={s.locationStatusText}>
+                      {locationState==='live'
+                        ? 'آخر تحديث '+new Date(locationTime).toLocaleTimeString()
+                        : locationState==='stale' && locationTime
+                          ? 'آخر إشارة وصلت '+new Date(locationTime).toLocaleTimeString()+' — لا نعرضها كموقع مباشر'
+                          : locationState==='error'
+                            ? 'تحقق من اتصال الإنترنت وحاول تحديث الرحلة'
+                            : 'سيظهر موقع الكابتن هنا عند بدء مشاركة الموقع'}
+                    </Text>
+                  </View>
+                  {locationState==='live'&&<Text style={s.locationLiveLabel}>مباشر</Text>}
+                </View>
 
                 {profile.role==='driver' &&
                  activeRide.driver_id===session.user.id && (
@@ -1030,12 +1101,12 @@ function Main() {
                 )}
 
                 <View style={s.row}>
-                  <Button secondary={selectPoint!=='pickup'}
+                  <Button secondary={selectPoint!=='pickup'} selected={selectPoint==='pickup'}
                     onPress={()=>SEL('pickup')}>
                     الانطلاق
                   </Button>
 
-                  <Button secondary={selectPoint!=='dest'}
+                  <Button secondary={selectPoint!=='dest'} selected={selectPoint==='dest'}
                     onPress={()=>SEL('dest')}>
                     الوجهة
                   </Button>
@@ -1069,14 +1140,33 @@ function Main() {
                   📍 استخدام موقعي الحالي
                 </Button>
 
-                <Field label="اسم مكان الانطلاق"
-                  value={pickup} onChangeText={A}/>
-
+                <View style={s.routeFields}>
+                  <View style={s.routeField}>
+                    <View style={s.routeMarker}><Text style={s.routeMarkerText}>1</Text></View>
+                    <View style={{flex:1}}>
+                      <Field label="مكان الانطلاق"
+                        value={pickup} onChangeText={A}
+                        placeholder="حدد مكان انطلاقك"/>
+                    </View>
+                  </View>
+                  <View style={s.routeSwapRow}>
+                    <View style={s.routeConnector}/>
+                    <Button secondary disabled={!pickupPoint||!destPoint}
+                      accessibilityLabel="تبديل مكان الانطلاق والوجهة"
+                      onPress={swapRoute}>⇅ تبديل الاتجاه</Button>
+                  </View>
+                  <View style={s.routeField}>
+                    <View style={[s.routeMarker,s.destinationMarker]}><Text style={s.routeMarkerText}>2</Text></View>
+                    <View style={{flex:1}}>
+                      <Field label="الوجهة"
+                        value={dest} onChangeText={B}
+                        placeholder="إلى أين تريد الذهاب؟"/>
+                    </View>
+                  </View>
+                </View>
                 <Field label="وصف مكان الالتقاء (اختياري)"
                   placeholder="مثلاً: بوابة السوق الغربية"
                   value={pickupNote} onChangeText={setPickupNote} maxLength={240}/>
-                <Field label="اسم الوجهة"
-                  value={dest} onChangeText={B}/>
 
                 <Button secondary={!forSomeone} onPress={()=>setForSomeone(value=>!value)}>
                   {forSomeone?'الطلب لشخص آخر ✓':'اطلب لزول تاني'}
@@ -1095,12 +1185,12 @@ function Main() {
                 </Text>
 
                 <View style={s.row}>
-                  <Button secondary={vehicle!=='rickshaw'}
+                  <Button secondary={vehicle!=='rickshaw'} selected={vehicle==='rickshaw'}
                     onPress={()=>V('rickshaw')}>
                     🛺 ركشة
                   </Button>
 
-                  <Button secondary={vehicle!=='cargo_tuktuk'}
+                  <Button secondary={vehicle!=='cargo_tuktuk'} selected={vehicle==='cargo_tuktuk'}
                     onPress={()=>V('cargo_tuktuk')}>
                     تكتك نقل
                   </Button>
@@ -1251,7 +1341,12 @@ function Main() {
                   <View style={s.rateBox}>
                     <Text style={s.label}>قيّم تجربتك مع الكابتن</Text>
                     <View style={s.row}>
-                      {[1,2,3,4,5].map(n=><TouchableOpacity key={n} onPress={()=>RD(v=>({...v,[t.id]:n}))}><Text style={{fontSize:30,color:(ratingDraft[t.id]||0)>=n?'#FFB600':'#B8C2BA'}}>★</Text></TouchableOpacity>)}
+                      {[1,2,3,4,5].map(n=><TouchableOpacity key={n} onPress={()=>RD(v=>({...v,[t.id]:n}))}
+                        accessibilityRole="button"
+                        accessibilityLabel={'تقييم '+n+' من 5'}
+                        accessibilityState={{selected:(ratingDraft[t.id]||0)===n}}>
+                        <Text style={{fontSize:30,color:(ratingDraft[t.id]||0)>=n?theme.colors.accent:theme.colors.disabled}}>★</Text>
+                      </TouchableOpacity>)}
                     </View>
                     <Button disabled={busy||!ratingDraft[t.id]} onPress={()=>act(async()=>{check(await db.from('ratings').insert({ride_id:t.id,passenger_id:session.user.id,score:ratingDraft[t.id]}));RR(v=>[...v,t.id]);})}>إرسال التقييم</Button>
                   </View>
@@ -1262,8 +1357,18 @@ function Main() {
                  driver?.approved &&
                  t.status==='requested' && (
                   <>
+                    {offers.some(o=>o.ride_id===t.id && o.driver_id===userId) && (
+                      <View style={s.ownOfferNotice}>
+                        <Text style={s.label}>أرسلت عرضاً لهذا المشوار</Text>
+                        <Text style={s.body}>
+                          عرضك الحالي: {Number(offers.find(o=>o.ride_id===t.id && o.driver_id===userId).fare).toLocaleString('ar')} ج.س
+                        </Text>
+                        <Text style={s.offerHint}>يمكنك تعديل السعر وإرسال تحديث قبل قبول أحد العروض</Text>
+                      </View>
+                    )}
                     <Field label="عرضك بالجنيه"
-                      value={bid[t.id]||''}
+                      value={bid[t.id]??(offers.find(o=>o.ride_id===t.id && o.driver_id===userId)?.fare!=null
+                        ? String(offers.find(o=>o.ride_id===t.id && o.driver_id===userId).fare) : '')}
                       onChangeText={v=>J(prev=>({
                         ...prev,[t.id]:v
                       }))}
@@ -1272,7 +1377,7 @@ function Main() {
                     <Button disabled={busy}
                       onPress={()=>act(async()=>{
                         const fare=Number(
-                          bid[t.id]||t.proposed_fare
+                          bid[t.id]??offers.find(o=>o.ride_id===t.id && o.driver_id===userId)?.fare??t.proposed_fare
                         );
 
                         if(!Number.isFinite(fare)||fare<=0)
@@ -1281,23 +1386,52 @@ function Main() {
                         await rpc('submit_offer',{
                           p_ride:t.id,p_fare:fare
                         });
-                      })}>إرسال العرض</Button>
+                      })}>
+                      {offers.some(o=>o.ride_id===t.id && o.driver_id===userId)
+                        ? 'تحديث العرض' : 'إرسال العرض'}
+                    </Button>
                   </>
                 )}
 
-                {profile.role==='passenger' &&
-                 t.status==='requested' &&
-                 offers.filter(o=>o.ride_id===t.id)
-                   .map(o=>(
-                    <View key={o.id} style={s.offer}>
-                      <Text style={s.body}>{o.fare} ج.س</Text>
-                      <Button disabled={busy}
-                        onPress={()=>act(()=>rpc('accept_offer',{
-                          p_offer:o.id,
-                          p_expected_fare:o.fare
-                        }))}>قبول العرض</Button>
+                {profile.role==='passenger' && t.status==='requested' && (
+                  <View style={s.offersPanel}>
+                    <View style={s.offersHeading}>
+                      <View>
+                        <Text style={s.label}>عروض الكباتن</Text>
+                        <Text style={s.offerHint}>قارن الأسعار واختر العرض المناسب</Text>
+                      </View>
+                      <View style={s.offerCount}>
+                        <Text style={s.offerCountText}>{offers.filter(o=>o.ride_id===t.id).length}</Text>
+                      </View>
                     </View>
-                  ))}
+                    {!offers.some(o=>o.ride_id===t.id) ? (
+                      <Text style={s.body}>طلبك وصل للكباتن القريبين. ستظهر العروض هنا عند وصولها.</Text>
+                    ) : offers.filter(o=>o.ride_id===t.id)
+                      .slice()
+                      .sort((a,b)=>Number(a.fare)-Number(b.fare))
+                      .map((o,index)=>(
+                        <View key={o.id} style={s.offerCard}>
+                          <View style={s.offerTopline}>
+                            <Text style={s.offerRank}>{index===0?'أقل عرض':'عرض الكابتن '+(index+1)}</Text>
+                            <Text style={s.offerPrice}>{Number(o.fare).toLocaleString('ar')} ج.س</Text>
+                          </View>
+                          <Text style={s.offerHint}>
+                            {Number(o.fare)<Number(t.proposed_fare)
+                              ? 'أقل من أجرتك المقترحة بـ '+(Number(t.proposed_fare)-Number(o.fare)).toLocaleString('ar')+' ج.س'
+                              : Number(o.fare)>Number(t.proposed_fare)
+                                ? 'أعلى من أجرتك المقترحة بـ '+(Number(o.fare)-Number(t.proposed_fare)).toLocaleString('ar')+' ج.س'
+                                : 'مطابق للأجرة المقترحة'}
+                          </Text>
+                          <Button disabled={busy}
+                            accessibilityLabel={'قبول عرض بقيمة '+o.fare+' جنيه سوداني'}
+                            onPress={()=>act(()=>rpc('accept_offer',{
+                              p_offer:o.id,
+                              p_expected_fare:o.fare
+                            }))}>قبول العرض</Button>
+                        </View>
+                      ))}
+                  </View>
+                )}
 
                 {profile.role==='driver' &&
                  t.driver_id===session.user.id &&
@@ -1354,56 +1488,74 @@ const s=StyleSheet.create({
   cargoPhoto:{width:'100%',height:160,borderRadius:12,resizeMode:'contain'},
   safe:{
     flex:1,
-    backgroundColor:'#F8F7F2'
+    backgroundColor:theme.colors.canvas
   },
   page:{
-    padding:16,
-    gap:16,
-    paddingBottom:32
+    padding:theme.layout.screenPadding,
+    gap:theme.layout.sectionGap,
+    paddingBottom:theme.spacing['4xl']
   },
   header:{
     flexDirection:'row',
     justifyContent:'space-between',
     alignItems:'center',
     backgroundColor:G,
-    padding:18,
-    borderRadius:22
+    padding:theme.spacing.lg,
+    borderRadius:theme.radius.xl,
+    borderWidth:1,
+    borderColor:theme.colors.brandDeep
   },
   logo:{
     width:74,
     height:74,
-    borderRadius:12,
+    borderRadius:theme.radius.md,
     resizeMode:'contain',
-    backgroundColor:'#fff'
+    backgroundColor:theme.colors.white
   },
   brand:{
-    color:'#fff',
+    color:theme.colors.white,
     fontSize:25,
     fontWeight:'900'
   },
   muted:{
-    color:'#E3EDE7',
+    color:theme.colors.brandSoftText,
     textAlign:'right'
   },
   card:{
-    backgroundColor:'#fff',
-    padding:16,
-    gap:12,
-    borderRadius:20,
+    backgroundColor:theme.colors.white,
+    padding:theme.spacing.lg,
+    gap:theme.spacing.md,
+    borderRadius:theme.radius.xl,
     borderWidth:1,
-    borderColor:'#E1E7E0'
+    borderColor:theme.colors.border,
+    boxShadow:'0 3px 14px rgba(16,42,30,0.055)'
   },
   hero:{
     backgroundColor:G,
-    padding:22,
-    borderRadius:20,
-    gap:8
+    padding:theme.spacing['2xl'],
+    borderRadius:theme.radius.xl,
+    gap:theme.spacing.sm,
+    boxShadow:'0 8px 22px rgba(6,67,45,0.16)'
+  },
+  heroEyebrow:{
+    color:theme.colors.brandSoftText,
+    fontSize:12,
+    fontWeight:'700',
+    textAlign:'right',
+    letterSpacing:0.3
   },
   heroTitle:{
     color:Y,
-    fontSize:26,
-    fontWeight:'bold',
+    fontSize:27,
+    fontWeight:'800',
     textAlign:'right'
+  },
+  heroDescription:{
+    color:theme.colors.white,
+    fontSize:14,
+    lineHeight:22,
+    textAlign:'right',
+    opacity:0.9
   },
   title:{
     color:G,
@@ -1418,59 +1570,78 @@ const s=StyleSheet.create({
     textAlign:'right'
   },
   body:{
-    color:'#385246',
+    color:theme.colors.text,
     fontSize:15,
     textAlign:'right',
     lineHeight:23
   },
   input:{
-    backgroundColor:'#F1F5F0',
-    borderRadius:12,
-    padding:14,
-    minHeight:52,
+    backgroundColor:theme.colors.surface,
+    borderRadius:theme.radius.md,
+    padding:theme.spacing.md,
+    minHeight:theme.layout.controlHeight,
     textAlign:'right',
-    color:'#19251F',
+    color:theme.colors.ink,
     fontSize:16,
     borderWidth:1,
-    borderColor:'#DCE5DC'
+    borderColor:theme.colors.border
   },
   button:{
     backgroundColor:Y,
-    padding:14,
-    minHeight:48,
-    borderRadius:13,
+    paddingHorizontal:theme.spacing.lg,
+    paddingVertical:theme.spacing.md,
+    minHeight:theme.layout.controlHeight,
+    borderRadius:theme.radius.md,
     alignItems:'center',
     justifyContent:'center',
-    flexGrow:1
+    flexGrow:1,
+    borderWidth:1,
+    borderColor:Y
   },
   secondary:{
-    backgroundColor:'#E4EFE8'
+    backgroundColor:theme.colors.surface,
+    borderColor:theme.colors.border
+  },
+  buttonSelected:{
+    borderColor:G,
+    backgroundColor:theme.colors.brandTint
+  },
+  buttonDisabled:{
+    opacity:0.48
+  },
+  buttonPressed:{
+    opacity:0.78,
+    transform:[{scale:0.985}]
   },
   buttonText:{
     color:G,
-    fontWeight:'bold',
-    fontSize:15
+    fontWeight:'700',
+    fontSize:15,
+    textAlign:'center'
+  },
+  secondaryText:{
+    color:theme.colors.brand
   },
   row:{
     flexDirection:'row-reverse',
     flexWrap:'wrap',
-    gap:8
+    gap:theme.spacing.sm
   },
   mapBox:{
-    borderRadius:16,
+    borderRadius:theme.radius.lg,
     overflow:'hidden',
     borderWidth:1,
-    borderColor:'#DCE5DC'
+    borderColor:theme.colors.border
   },
   map:{
     width:'100%',
     height:320
   },
   attribution:{
-    color:'#536B5D',
+    color:theme.colors.textMuted,
     fontSize:10,
     padding:5,
-    backgroundColor:'#fff'
+    backgroundColor:theme.colors.white
   },
   pin:{
     width:34,
@@ -1479,7 +1650,7 @@ const s=StyleSheet.create({
     alignItems:'center',
     justifyContent:'center',
     borderWidth:2,
-    borderColor:'#fff'
+    borderColor:theme.colors.white
   },
   fare:{
     fontSize:21,
@@ -1487,37 +1658,62 @@ const s=StyleSheet.create({
     fontWeight:'bold',
     textAlign:'right'
   },
-  tripSummary:{backgroundColor:'#F1F5F0',padding:12,borderRadius:14,gap:8},
-  driverCard:{flexDirection:'row-reverse',alignItems:'center',gap:12,backgroundColor:'#F8F7F2',padding:12,borderRadius:14},
+  tripSummary:{backgroundColor:theme.colors.surfaceMuted,padding:theme.spacing.md,borderRadius:theme.radius.lg,gap:theme.spacing.sm},
+  driverCard:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.md,backgroundColor:theme.colors.canvas,padding:theme.spacing.md,borderRadius:theme.radius.lg},
   driverAvatar:{width:58,height:58,borderRadius:29},
   avatarPreview:{width:112,height:112,borderRadius:56,alignSelf:'center',borderWidth:3,borderColor:Y},
-  avatarEmpty:{minHeight:76,alignItems:'center',justifyContent:'center',backgroundColor:'#F1F5F0',borderRadius:14},
+  avatarEmpty:{minHeight:76,alignItems:'center',justifyContent:'center',backgroundColor:theme.colors.surfaceMuted,borderRadius:14},
   driverAvatarFallback:{width:58,height:58,borderRadius:29,backgroundColor:G,alignItems:'center',justifyContent:'center'},
   driverInitial:{color:Y,fontSize:26,fontWeight:'bold'},
-  rateBox:{padding:12,backgroundColor:'#F8F7F2',borderRadius:14,gap:8},
+  rateBox:{padding:theme.spacing.md,backgroundColor:theme.colors.canvas,borderRadius:theme.radius.lg,gap:theme.spacing.sm},
+  locationStatusCard:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm,padding:theme.spacing.md,borderRadius:theme.radius.lg,backgroundColor:theme.colors.surfaceMuted,borderWidth:1,borderColor:theme.colors.border},
+  locationStatusDot:{width:10,height:10,borderRadius:5,backgroundColor:theme.colors.disabled},
+  locationLive:{backgroundColor:theme.colors.success},
+  locationStale:{backgroundColor:theme.colors.warning},
+  locationError:{backgroundColor:theme.colors.danger},
+  locationStatusTitle:{fontSize:14,fontWeight:'800',color:theme.colors.text,textAlign:'right'},
+  locationStatusText:{fontSize:12,color:theme.colors.textMuted,lineHeight:18,textAlign:'right'},
+  locationLiveLabel:{fontSize:11,fontWeight:'800',color:theme.colors.success},
+  routeFields:{gap:theme.spacing.sm},
+  routeField:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm},
+  routeMarker:{width:30,height:30,borderRadius:15,backgroundColor:G,alignItems:'center',justifyContent:'center',marginTop:20},
+  destinationMarker:{backgroundColor:theme.colors.destination},
+  routeMarkerText:{color:theme.colors.white,fontWeight:'800',fontSize:13},
+  routeSwapRow:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm,paddingRight:7},
+  routeConnector:{width:2,height:20,backgroundColor:theme.colors.border,marginHorizontal:14},
+  ownOfferNotice:{gap:theme.spacing.xs,padding:theme.spacing.md,backgroundColor:theme.colors.brandTint,borderRadius:theme.radius.md,borderWidth:1,borderColor:theme.colors.border},
+  offersPanel:{gap:theme.spacing.md,padding:theme.spacing.md,backgroundColor:theme.colors.surfaceMuted,borderRadius:theme.radius.lg},
+  offersHeading:{flexDirection:'row-reverse',alignItems:'center',justifyContent:'space-between'},
+  offerHint:{fontSize:12,color:theme.colors.textMuted,textAlign:'right',lineHeight:18},
+  offerCount:{minWidth:30,height:30,paddingHorizontal:8,borderRadius:15,backgroundColor:theme.colors.brandTint,alignItems:'center',justifyContent:'center'},
+  offerCountText:{color:G,fontWeight:'800'},
+  offerCard:{gap:theme.spacing.sm,padding:theme.spacing.md,backgroundColor:theme.colors.surface,borderWidth:1,borderColor:theme.colors.border,borderRadius:theme.radius.md},
+  offerTopline:{flexDirection:'row-reverse',alignItems:'center',justifyContent:'space-between',gap:8},
+  offerRank:{fontSize:12,color:theme.colors.textMuted,fontWeight:'700'},
+  offerPrice:{fontSize:20,color:G,fontWeight:'800'},
   offer:{
-    gap:8,
-    padding:12,
-    backgroundColor:'#F1F5F0',
-    borderRadius:12
+    gap:theme.spacing.sm,
+    padding:theme.spacing.md,
+    backgroundColor:theme.colors.surfaceMuted,
+    borderRadius:theme.radius.md
   },
   error:{
-    color:'#9B2020',
-    backgroundColor:'#FCE8E6',
+    color:theme.colors.danger,
+    backgroundColor:theme.colors.dangerSurface,
     padding:12,
     borderRadius:10,
     textAlign:'right'
   },
   success:{
     color:G,
-    backgroundColor:'#DDF3E7',
+    backgroundColor:theme.colors.successSurface,
     padding:12,
     borderRadius:10,
     textAlign:'right'
   },
   footer:{
     textAlign:'center',
-    color:'#536B5D',
+    color:theme.colors.textMuted,
     fontSize:12
   }
 });
