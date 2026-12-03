@@ -16,8 +16,10 @@ import {coordinate,estimateFare,useNearbyVehicles,useAvailableDriverLocation,use
 import {Map, Camera, Marker} from '@maplibre/maplibre-react-native';
 import {createClient} from '@supabase/supabase-js';
 
-const G = '#06432D';
-const Y = '#FFB600';
+import {theme} from './theme';
+
+const G = theme.colors.brand;
+const Y = theme.colors.accent;
 const CENTER = [32.98, 14.25];
 
 const db = createClient(
@@ -148,7 +150,7 @@ function Pin({id,point,color,label}) {
   return (
     <Marker id={id} lngLat={point}>
       <View style={[s.pin,{backgroundColor:color}]}>
-        <Text style={{color:'#fff',fontWeight:'bold'}}>
+        <Text style={{color:theme.colors.white,fontWeight:'bold'}}>
           {label}
         </Text>
       </View>
@@ -181,7 +183,7 @@ function RideMap({
           <Pin key={cell.kind+'-'+cell.lat+'-'+cell.lng}
             id={'nearby-'+cell.kind+'-'+cell.lat+'-'+cell.lng}
             point={[cell.lng,cell.lat]}
-            color={cell.kind==='rickshaw'?'#246D52':'#915319'}
+            color={cell.kind==='rickshaw'?theme.colors.brandMid:theme.colors.cargo}
             label={(cell.kind==='rickshaw'?'🛺':'📦')+(cell.vehicle_count>1?' '+cell.vehicle_count:'')}/>
         ))}
         <Pin id="pickup" point={pickup}
@@ -1251,7 +1253,7 @@ function Main() {
                   <View style={s.rateBox}>
                     <Text style={s.label}>قيّم تجربتك مع الكابتن</Text>
                     <View style={s.row}>
-                      {[1,2,3,4,5].map(n=><TouchableOpacity key={n} onPress={()=>RD(v=>({...v,[t.id]:n}))}><Text style={{fontSize:30,color:(ratingDraft[t.id]||0)>=n?'#FFB600':'#B8C2BA'}}>★</Text></TouchableOpacity>)}
+                      {[1,2,3,4,5].map(n=><TouchableOpacity key={n} onPress={()=>RD(v=>({...v,[t.id]:n}))}><Text style={{fontSize:30,color:(ratingDraft[t.id]||0)>=n?theme.colors.accent:theme.colors.disabled}}>★</Text></TouchableOpacity>)}
                     </View>
                     <Button disabled={busy||!ratingDraft[t.id]} onPress={()=>act(async()=>{check(await db.from('ratings').insert({ride_id:t.id,passenger_id:session.user.id,score:ratingDraft[t.id]}));RR(v=>[...v,t.id]);})}>إرسال التقييم</Button>
                   </View>
@@ -1354,7 +1356,7 @@ const s=StyleSheet.create({
   cargoPhoto:{width:'100%',height:160,borderRadius:12,resizeMode:'contain'},
   safe:{
     flex:1,
-    backgroundColor:'#F8F7F2'
+    backgroundColor:theme.colors.canvas
   },
   page:{
     padding:16,
@@ -1374,24 +1376,24 @@ const s=StyleSheet.create({
     height:74,
     borderRadius:12,
     resizeMode:'contain',
-    backgroundColor:'#fff'
+    backgroundColor:theme.colors.white
   },
   brand:{
-    color:'#fff',
+    color:theme.colors.white,
     fontSize:25,
     fontWeight:'900'
   },
   muted:{
-    color:'#E3EDE7',
+    color:theme.colors.brandSoftText,
     textAlign:'right'
   },
   card:{
-    backgroundColor:'#fff',
+    backgroundColor:theme.colors.white,
     padding:16,
     gap:12,
     borderRadius:20,
     borderWidth:1,
-    borderColor:'#E1E7E0'
+    borderColor:theme.colors.border
   },
   hero:{
     backgroundColor:G,
@@ -1418,21 +1420,21 @@ const s=StyleSheet.create({
     textAlign:'right'
   },
   body:{
-    color:'#385246',
+    color:theme.colors.text,
     fontSize:15,
     textAlign:'right',
     lineHeight:23
   },
   input:{
-    backgroundColor:'#F1F5F0',
+    backgroundColor:theme.colors.surfaceMuted,
     borderRadius:12,
     padding:14,
     minHeight:52,
     textAlign:'right',
-    color:'#19251F',
+    color:theme.colors.ink,
     fontSize:16,
     borderWidth:1,
-    borderColor:'#DCE5DC'
+    borderColor:theme.colors.border
   },
   button:{
     backgroundColor:Y,
@@ -1444,7 +1446,7 @@ const s=StyleSheet.create({
     flexGrow:1
   },
   secondary:{
-    backgroundColor:'#E4EFE8'
+    backgroundColor:theme.colors.brandTint
   },
   buttonText:{
     color:G,
@@ -1460,17 +1462,17 @@ const s=StyleSheet.create({
     borderRadius:16,
     overflow:'hidden',
     borderWidth:1,
-    borderColor:'#DCE5DC'
+    borderColor:theme.colors.border
   },
   map:{
     width:'100%',
     height:320
   },
   attribution:{
-    color:'#536B5D',
+    color:theme.colors.textMuted,
     fontSize:10,
     padding:5,
-    backgroundColor:'#fff'
+    backgroundColor:theme.colors.white
   },
   pin:{
     width:34,
@@ -1479,7 +1481,7 @@ const s=StyleSheet.create({
     alignItems:'center',
     justifyContent:'center',
     borderWidth:2,
-    borderColor:'#fff'
+    borderColor:theme.colors.white
   },
   fare:{
     fontSize:21,
@@ -1487,37 +1489,37 @@ const s=StyleSheet.create({
     fontWeight:'bold',
     textAlign:'right'
   },
-  tripSummary:{backgroundColor:'#F1F5F0',padding:12,borderRadius:14,gap:8},
-  driverCard:{flexDirection:'row-reverse',alignItems:'center',gap:12,backgroundColor:'#F8F7F2',padding:12,borderRadius:14},
+  tripSummary:{backgroundColor:theme.colors.surfaceMuted,padding:12,borderRadius:14,gap:8},
+  driverCard:{flexDirection:'row-reverse',alignItems:'center',gap:12,backgroundColor:theme.colors.canvas,padding:12,borderRadius:14},
   driverAvatar:{width:58,height:58,borderRadius:29},
   avatarPreview:{width:112,height:112,borderRadius:56,alignSelf:'center',borderWidth:3,borderColor:Y},
-  avatarEmpty:{minHeight:76,alignItems:'center',justifyContent:'center',backgroundColor:'#F1F5F0',borderRadius:14},
+  avatarEmpty:{minHeight:76,alignItems:'center',justifyContent:'center',backgroundColor:theme.colors.surfaceMuted,borderRadius:14},
   driverAvatarFallback:{width:58,height:58,borderRadius:29,backgroundColor:G,alignItems:'center',justifyContent:'center'},
   driverInitial:{color:Y,fontSize:26,fontWeight:'bold'},
-  rateBox:{padding:12,backgroundColor:'#F8F7F2',borderRadius:14,gap:8},
+  rateBox:{padding:12,backgroundColor:theme.colors.canvas,borderRadius:14,gap:8},
   offer:{
     gap:8,
     padding:12,
-    backgroundColor:'#F1F5F0',
+    backgroundColor:theme.colors.surfaceMuted,
     borderRadius:12
   },
   error:{
-    color:'#9B2020',
-    backgroundColor:'#FCE8E6',
+    color:theme.colors.danger,
+    backgroundColor:theme.colors.dangerSurface,
     padding:12,
     borderRadius:10,
     textAlign:'right'
   },
   success:{
     color:G,
-    backgroundColor:'#DDF3E7',
+    backgroundColor:theme.colors.successSurface,
     padding:12,
     borderRadius:10,
     textAlign:'right'
   },
   footer:{
     textAlign:'center',
-    color:'#536B5D',
+    color:theme.colors.textMuted,
     fontSize:12
   }
 });
