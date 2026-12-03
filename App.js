@@ -1,7 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import React, {useState, useEffect, useRef} from 'react';
 import {
-  View, Text, TextInput, TouchableOpacity,
+  View, Text, TextInput, TouchableOpacity, Pressable,
   ScrollView, Image, StyleSheet,
   ActivityIndicator, StatusBar, AppState, Linking, Alert
 } from 'react-native';
@@ -92,18 +92,23 @@ function check({data,error}) {
   return data;
 }
 
-function Button({children,onPress,secondary,disabled}) {
+function Button({children,onPress,secondary,disabled,selected,accessibilityLabel}) {
   return (
-    <TouchableOpacity
+    <Pressable
       disabled={disabled}
       onPress={onPress}
-      style={[
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{disabled:!!disabled,selected:!!selected}}
+      style={({pressed})=>[
         s.button,
         secondary && s.secondary,
-        disabled && {opacity:0.5}
+        selected && s.buttonSelected,
+        disabled && s.buttonDisabled,
+        pressed && !disabled && s.buttonPressed
       ]}>
-      <Text style={s.buttonText}>{children}</Text>
-    </TouchableOpacity>
+      <Text style={[s.buttonText,secondary && s.secondaryText]}>{children}</Text>
+    </Pressable>
   );
 }
 
@@ -124,6 +129,7 @@ function Field({
         maxLength={maxLength}
         autoCapitalize="none"
         autoCorrect={false}
+        accessibilityLabel={label}
       />
     </View>
   );
@@ -889,15 +895,15 @@ function Main() {
             </View>
 
             <View style={[s.row,{flexWrap:'wrap'}]}>
-              <Button secondary={tab!=='home'}
+              <Button secondary={tab!=='home'} selected={tab==='home'}
                 onPress={()=>D('home')}>الرئيسية</Button>
 
-              <Button secondary={tab!=='trips'}
+              <Button secondary={tab!=='trips'} selected={tab==='trips'}
                 onPress={()=>{D('trips');refresh();}}>
                 الرحلات
               </Button>
 
-              <Button secondary={tab!=='notifications'}
+              <Button secondary={tab!=='notifications'} selected={tab==='notifications'}
                 onPress={()=>{D('notifications');refresh();}}>الإشعارات</Button>
               <Button secondary disabled={busy}
                 onPress={()=>run(async()=>{
@@ -1032,12 +1038,12 @@ function Main() {
                 )}
 
                 <View style={s.row}>
-                  <Button secondary={selectPoint!=='pickup'}
+                  <Button secondary={selectPoint!=='pickup'} selected={selectPoint==='pickup'}
                     onPress={()=>SEL('pickup')}>
                     الانطلاق
                   </Button>
 
-                  <Button secondary={selectPoint!=='dest'}
+                  <Button secondary={selectPoint!=='dest'} selected={selectPoint==='dest'}
                     onPress={()=>SEL('dest')}>
                     الوجهة
                   </Button>
@@ -1359,9 +1365,9 @@ const s=StyleSheet.create({
     backgroundColor:theme.colors.canvas
   },
   page:{
-    padding:16,
-    gap:16,
-    paddingBottom:32
+    padding:theme.layout.screenPadding,
+    gap:theme.layout.sectionGap,
+    paddingBottom:theme.spacing['4xl']
   },
   header:{
     flexDirection:'row',
@@ -1369,12 +1375,14 @@ const s=StyleSheet.create({
     alignItems:'center',
     backgroundColor:G,
     padding:18,
-    borderRadius:22
+    borderRadius:theme.radius.xl,
+    borderWidth:1,
+    borderColor:theme.colors.brandDeep
   },
   logo:{
     width:74,
     height:74,
-    borderRadius:12,
+    borderRadius:theme.radius.md,
     resizeMode:'contain',
     backgroundColor:theme.colors.white
   },
@@ -1391,14 +1399,14 @@ const s=StyleSheet.create({
     backgroundColor:theme.colors.white,
     padding:16,
     gap:12,
-    borderRadius:20,
+    borderRadius:theme.radius.xl,
     borderWidth:1,
     borderColor:theme.colors.border
   },
   hero:{
     backgroundColor:G,
     padding:22,
-    borderRadius:20,
+    borderRadius:theme.radius.xl,
     gap:8
   },
   heroTitle:{
@@ -1426,10 +1434,10 @@ const s=StyleSheet.create({
     lineHeight:23
   },
   input:{
-    backgroundColor:theme.colors.surfaceMuted,
-    borderRadius:12,
+    backgroundColor:theme.colors.surface,
+    borderRadius:theme.radius.md,
     padding:14,
-    minHeight:52,
+    minHeight:theme.layout.controlHeight,
     textAlign:'right',
     color:theme.colors.ink,
     fontSize:16,
@@ -1438,20 +1446,39 @@ const s=StyleSheet.create({
   },
   button:{
     backgroundColor:Y,
-    padding:14,
-    minHeight:48,
-    borderRadius:13,
+    paddingHorizontal:16,
+    paddingVertical:13,
+    minHeight:theme.layout.controlHeight,
+    borderRadius:theme.radius.md,
     alignItems:'center',
     justifyContent:'center',
-    flexGrow:1
+    flexGrow:1,
+    borderWidth:1,
+    borderColor:Y
   },
   secondary:{
+    backgroundColor:theme.colors.surface,
+    borderColor:theme.colors.border
+  },
+  buttonSelected:{
+    borderColor:G,
     backgroundColor:theme.colors.brandTint
+  },
+  buttonDisabled:{
+    opacity:0.48
+  },
+  buttonPressed:{
+    opacity:0.78,
+    transform:[{scale:0.985}]
   },
   buttonText:{
     color:G,
-    fontWeight:'bold',
-    fontSize:15
+    fontWeight:'700',
+    fontSize:15,
+    textAlign:'center'
+  },
+  secondaryText:{
+    color:theme.colors.brand
   },
   row:{
     flexDirection:'row-reverse',
