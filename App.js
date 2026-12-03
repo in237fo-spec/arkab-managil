@@ -5,7 +5,7 @@ import appConfig from './app.json';
 import {
   View, Text as NativeText, TextInput as NativeInput, TouchableOpacity,
   ScrollView, Image, StyleSheet,
-  ActivityIndicator, StatusBar, AppState, Linking, Alert, Share, Pressable, Platform, Modal
+  ActivityIndicator, StatusBar, AppState, Linking, Alert, Share, Pressable, Platform, Modal, Keyboard
 } from 'react-native';
 import {SafeAreaProvider, SafeAreaView}
   from 'react-native-safe-area-context';
@@ -21,7 +21,7 @@ import {createClient} from '@supabase/supabase-js';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import {useFonts} from 'expo-font';
-import {useRoadRoute} from './roadRoute';
+import {useRoadRoute,validPoint} from './roadRoute';
 import {createRefreshQueue} from './refreshQueue';
 import {parseFare} from './pricingLogic';
 import {readDeletionRequest,submitDeletionRequest} from './accountDeletion';
@@ -187,6 +187,70 @@ function Button({children,onPress,secondary,disabled}) {
       <Text style={[s.buttonText,secondary && s.secondaryText]}>{children}</Text>
     </Pressable>
   );
+}
+
+function DestinationHome({destination, onType, onContinue, onMap, onChoose, savedPlaces, savedRides, trips, onRepeat, busy}) {
+  const query=destination.trim();
+  const places=[['home','المنزل'],['work','العمل']].filter(([key])=>savedPlaces[key]?.label);
+  const saved=savedRides.filter(ride=>!query || [ride.pickup,ride.destination].some(name=>name?.includes(query)));
+  const recent=[], seen=new Set();
+  for (const ride of trips) {
+    const name=ride.destination?.trim();
+    if (!name || !name.includes(query) || seen.has(name)) continue;
+    recent.push(ride);
+    seen.add(name);
+    if (recent.length===4) break;
+  }
+  function next() {
+    if (!busy && query) onContinue();
+  }
+  return <>
+    <View style={s.destinationHero}>
+      <Text style={s.destinationTitle} accessibilityRole="header">وين ماشي؟</Text>
+      <View style={s.destinationSearch}>
+        <TextInput style={s.destinationInput} accessibilityLabel="اسم الوجهة أو أقرب معلم"
+          value={destination} onChangeText={onType} editable={!busy} returnKeyType="go"
+          onSubmitEditing={next} selectTextOnFocus placeholder="اسم المكان أو أقرب معلم" placeholderTextColor={theme.muted}/>
+        <Pressable accessibilityRole="button" accessibilityState={{disabled:busy||!query}}
+          disabled={busy||!query} style={[s.destinationGo,(!query||busy)&&{opacity:0.6}]} onPress={next}>
+          <Text style={s.label}>متابعة</Text>
+        </Pressable>
+      </View>
+      <Pressable accessibilityRole="button" disabled={busy} onPress={onMap} style={s.destinationMapAction}>
+        <Ionicons name="map-outline" size={20} color={theme.surface}/>
+        <Text style={{color:theme.surface,fontWeight:'700'}}>اختار من الخريطة</Text>
+      </Pressable>
+    </View>
+    {!!places.length && <View style={s.card}>
+      <Text style={s.label}>أماكنك المحفوظة</Text>
+      {places.map(([key,title])=><Pressable key={key} accessibilityRole="button" disabled={busy}
+        style={s.optionRow} onPress={()=>onChoose(savedPlaces[key].label,savedPlaces[key].point)}>
+        <Ionicons name={key==='home'?'home-outline':'briefcase-outline'} size={22} color={G}/>
+        <View style={{flex:1}}><Text style={s.label}>{title}</Text><Text style={s.caption}>{savedPlaces[key].label}</Text></View>
+      </Pressable>)}
+    </View>}
+    {!!recent.length && <View style={s.card}>
+      <Text style={s.label}>آخر الوجهات</Text>
+      {recent.map(ride=><Button key={ride.id} secondary disabled={busy}
+        onPress={()=>onChoose(ride.destination,coordinate(ride.destination_lng,ride.destination_lat))}>{ride.destination}</Button>)}
+    </View>}
+    {!!saved.length && <View style={s.card}>
+      <Text style={s.label}>مشاويرك المحفوظة</Text>
+      {saved.slice(0,3).map(ride=><Button key={ride.id} secondary disabled={busy} onPress={()=>onRepeat(ride)}>
+        {ride.pickup} ← {ride.destination}
+      </Button>)}
+    </View>}
+  </>;
+}
+
+function RideOffers({offers, rideId, busy, onAccept}) {
+  const rows=offers.filter(offer=>offer.ride_id===rideId).sort((a,b)=>Number(a.fare)-Number(b.fare));
+  if (!rows.length) return <Text style={s.body} accessibilityLiveRegion="polite">بانتظار عروض الكباتن. ستظهر هنا عند وصولها.</Text>;
+  return rows.map((offer,index)=><View key={offer.id} style={s.offer}>
+    <View style={s.optionRow}><Text style={[s.label,{flex:1}]}>{index===0 && rows.length>1?'أقل سعر':'عرض الكابتن'}</Text>
+      <Text style={s.fare}>{money(offer.fare)}</Text></View>
+    <Button disabled={busy} onPress={()=>onAccept(offer)}>قبول العرض</Button>
+  </View>);
 }
 
 function TabBar({tab,onChange,isDriver}) {
@@ -463,6 +527,8 @@ function Main() {
   const [destPoint,BP] = useState(null);
   const [selectPoint,SEL] = useState('pickup');
   const [mapKey,MK] = useState(0);
+  const [bookingStep,setBookingStep]=useState('destination');
+  const bookingScroll=useRef(null);
   const [vehicle,V] = useState('rickshaw');
   const [price,Q] = useState('');
   const [pickupNote,setPickupNote] = useState('');
@@ -590,7 +656,11 @@ function Main() {
       if(currentAccount.current===userId)setPendingRide(value=>value?.id===pendingRide.id?null:value);
     }).catch(()=>{});
   },[pendingRide,activeRide?.id,userId]);
-  const nearby = useNearbyVehicles(db,profile?.role==='passenger' && !activeRide && tab==='home' ? userId : null,pickupPoint || nearbyAnchor);
+  const bookingHome=profile?.role==='passenger' && !activeRide && tab==='home';
+  const bookingReview=bookingHome && bookingStep==='review' && !pendingRide;
+  const awaitingOffers=profile?.role==='passenger' && activeRide?.status==='requested';
+  useEffect(()=>{bookingScroll.current?.scrollTo({y:0,animated:false});},[bookingStep,tab,activeRide?.id,pendingRide?.id]);
+  const nearby = useNearbyVehicles(db,bookingReview ? userId : null,pickupPoint || nearbyAnchor);
   useEffect(()=>{if(profile?.role!=='passenger'||activeRide||tab!=='home')setSelectedNearbyDriver(null);},[profile?.role,activeRide?.id,tab]);
   const nearbyCount = kind => nearby.rows.filter(row=>row.kind===kind)
     .length;
@@ -606,6 +676,10 @@ function Main() {
           ride.status===tripFilter))
     : orderedTrips.filter(ride=>ride.status==='requested');
   const pagedTrips = visibleTrips.slice(0,tripPage*10);
+
+  function acceptOffer(offer) {
+    return act(()=>rpc('accept_offer',{p_offer:offer.id,p_expected_fare:offer.fare}));
+  }
 
   function openRide(rideId,title) {
     setFocusedRide(rideId);
@@ -1198,6 +1272,7 @@ function Main() {
   function restoreSchedule(item){
     if(activeRide){E('أنهِ الرحلة الحالية قبل طلب مشوار آخر');return;}
     clearRideDraft();
+    setBookingStep('review');
     A(item.pickup);B(item.destination);AP(item.pickupPoint);BP(item.destPoint);V(item.vehicle);
     Q(item.price||'');setPickupNote(item.pickupNote||'');setCargoDescription(item.cargoDescription||'');
     setForSomeone(!!item.forSomeone);setRecipientPhone(item.recipientPhone||'+249');
@@ -1219,7 +1294,17 @@ function Main() {
     SN(phone?'تم حفظ جهة الاتصال':'تم حذف جهة الاتصال');
   }
 
+  function chooseDestination(label, selectedPoint) {
+    Keyboard.dismiss();
+    const name=label.trim();
+    const point=validPoint(selectedPoint) ? selectedPoint : null;
+    if (name!==dest.trim() || point?.[0]!==destPoint?.[0] || point?.[1]!==destPoint?.[1]) Q('');
+    B(name); BP(point); SEL(point?'pickup':'dest');
+    setBookingStep('review'); D('home');
+  }
+
   function clearRideDraft() {
+    setBookingStep('destination');
     A('');
     B('');
     AP(null);
@@ -1235,7 +1320,10 @@ function Main() {
   }
 
   function repeatRide(ride) {
+    Keyboard.dismiss();
     clearRideDraft();
+    setBookingStep('review');
+    SEL(ride.destination_lng!=null && ride.destination_lat!=null ? 'pickup':'dest');
     A(ride.pickup);
     B(ride.destination);
     AP(coordinate(ride.pickup_lng,ride.pickup_lat));
@@ -1337,7 +1425,7 @@ function Main() {
     if(currentAccount.current!==payload.passenger_id)return;
     setPendingRide(null);
     clearRideDraft();
-    D('trips');
+    setFocusedRide(payload.id); setTripFilter('active'); D('trips');
   }
 
   async function chooseDriverAvatar(){
@@ -1374,7 +1462,7 @@ function Main() {
           <Text style={s.headerActionText}>التنبيهات</Text>
         </Pressable>}
       </View>
-      <ScrollView
+      <ScrollView ref={bookingScroll}
         style={{flex:1}}
         contentContainerStyle={s.page}
         keyboardShouldPersistTaps="handled">
@@ -1484,7 +1572,7 @@ function Main() {
         ):session && profile ? (
           <>
              {syncStatus==='error'&&<View style={s.syncBanner}><Ionicons name="cloud-offline-outline" color={theme.danger} size={22}/><View style={{flex:1}}><Text style={s.label}>الاتصال غير مستقر</Text><Text style={s.caption}>{lastSync?'آخر مزامنة '+new Date(lastSync).toLocaleTimeString():'لم تتم المزامنة بعد'}؛ نحتفظ بآخر بيانات متاحة.</Text></View><Pressable accessibilityRole="button" accessibilityLabel="إعادة المزامنة" style={s.iconButton} onPress={refresh}><Ionicons name="refresh" size={22} color={G}/></Pressable></View>}
-             {tab==='home' && <View style={s.welcome}>
+             {tab==='home' && profile.role==='driver' && <View style={s.welcome}>
               <View style={{flex:1}}>
                 <Text style={s.eyebrow}>{profile.role==='driver'?'لوحة الكابتن':'مرحباً بك'}</Text>
                 <Text style={s.title}>أهلاً {profile.full_name}</Text>
@@ -1493,7 +1581,13 @@ function Main() {
               <View style={s.brandBadge}><Ionicons name="car-sport-outline" size={27} color={theme.deep}/></View>
             </View>}
 
-            {tab==='home'&&!push.enabled&&!push.checking&&<View style={s.card}>
+            {bookingHome && !pendingRide && bookingStep==='destination' && (
+              <DestinationHome destination={dest} savedPlaces={savedPlaces} trips={trips} savedRides={savedRides} busy={busy||!draftReady}
+                onType={value=>{B(value);BP(null);Q('');}}
+                onContinue={()=>chooseDestination(dest,destPoint)} onMap={()=>chooseDestination(dest,null)}
+                onChoose={chooseDestination} onRepeat={repeatRide}/>
+            )}
+            {tab==='home'&&!awaitingOffers&&!bookingReview&&!push.enabled&&!push.checking&&<View style={s.card}>
               <View style={s.optionRow}><View style={{flex:1}}>
                 <Text style={s.label}>تنبيهات المشاوير على الهاتف</Text>
                 <Text style={s.caption}>{profile.role==='driver'?'اعرف بالطلبات القريبة حتى عندما لا تكون فاتح أركب.':'اعرف بقبول الكابتن ووصوله وبدء الرحلة حتى بعد إغلاق أركب.'}</Text>
@@ -1554,12 +1648,12 @@ function Main() {
                     <Text style={s.label}>{key==='home'?'المنزل':'العمل'}</Text>
                     <Text style={s.body}>{savedPlaces[key]?.label||'لم يتم حفظ الموقع'}</Text>
                     {savedPlaces[key]&&<View style={s.row}>
-                      <Button disabled={!localReady||!!activeRide} onPress={()=>{SEL('pickup');if(activeRide)return;AP(savedPlaces[key].point);A(savedPlaces[key].label);SEL('dest');MK(v=>v+1);D('home');}}>الانطلاق من هنا</Button>
-                      <Button secondary disabled={!localReady||!!activeRide} onPress={()=>{BP(savedPlaces[key].point);B(savedPlaces[key].label);SEL('pickup');MK(v=>v+1);D('home');}}>اجعلها الوجهة</Button>
+                      <Button disabled={!localReady||!!activeRide} onPress={()=>{SEL('pickup');if(activeRide)return;AP(savedPlaces[key].point);A(savedPlaces[key].label);SEL('dest');MK(v=>v+1);setBookingStep('review');D('home');}}>الانطلاق من هنا</Button>
+                      <Button secondary disabled={!localReady||!!activeRide} onPress={()=>chooseDestination(savedPlaces[key].label,savedPlaces[key].point)}>اجعلها الوجهة</Button>
                       <Button secondary disabled={busy||!localReady} onPress={()=>run(()=>removePlace(key))}>إزالة</Button>
                     </View>}
                   </View>)}
-                  <Button secondary disabled={!!activeRide} onPress={()=>D('home')}>تحديد موقع جديد</Button>
+                  <Button secondary disabled={!!activeRide} onPress={()=>{setBookingStep('review');setExtraOpen(true);D('home');}}>تحديد موقع جديد</Button>
                 </View>
                 <View style={s.card}>
                   <Text style={s.title}>مشاوير مؤجلة</Text>
@@ -1573,7 +1667,7 @@ function Main() {
                       <Button secondary disabled={busy} onPress={()=>run(()=>removeSchedule(item))}>إزالة</Button>
                     </View>
                   </View>)}
-                  <Button secondary disabled={!!activeRide} onPress={()=>{D('home');setScheduleOpen(true);}}>إعداد مشوار لاحق</Button>
+                  <Button secondary disabled={!!activeRide} onPress={()=>{D('home');setBookingStep('review');setScheduleOpen(true);}}>إعداد مشوار لاحق</Button>
                 </View>
                 {!!savedRides.length&&<View style={s.card}>
                   <Text style={s.title}>المشاوير المحفوظة</Text>
@@ -1619,7 +1713,8 @@ function Main() {
 
             {activeRide && ['home','trips'].includes(tab) && (
               <View style={s.card}>
-                <Text style={s.title}>متابعة الرحلة</Text>
+                <Text style={s.title}>{awaitingOffers?'عروض الكباتن':'متابعة الرحلة'}</Text>
+                {awaitingOffers&&<RideOffers rideId={activeRide.id} offers={offers} busy={busy} onAccept={acceptOffer}/>}
 
                  <Text style={s.badge}>{states[activeRide.status]}</Text>
                  <RideProgress status={activeRide.status}/>
@@ -1709,11 +1804,19 @@ function Main() {
               </View>
             )}
 
-            {profile.role==='passenger' &&
-             tab==='home' && !activeRide && (
+            {bookingHome && pendingRide && <View style={s.tripSummary}>
+                  <Text style={s.label}>طلب بانتظار التأكيد</Text>
+                  <Text style={s.caption}>{pendingRide.pickup} ← {pendingRide.destination}</Text>
+                  <Button disabled={busy} onPress={()=>run(async()=>{await sendPendingRide(pendingRide);void refresh();})}>إعادة إرسال الطلب</Button>
+                </View>}
+            {bookingReview && (
               <View style={s.card}>
-                <Text style={s.title}>وين ماشي؟</Text>
-                <Text style={s.caption}>اختر مكان الانطلاق والوجهة، ثم المركبة المناسبة.</Text>
+                <View style={s.optionRow}><Text style={[s.title,{flex:1}]}>راجع مشوارك</Text>
+                  <Pressable accessibilityRole="button" style={s.textAction} onPress={()=>setBookingStep('destination')}><Text style={s.label}>تغيير الوجهة</Text></Pressable>
+                </View>
+                <Field label="اسم الوجهة" value={dest} onChangeText={v=>{B(v);BP(null);SEL('dest');}}/>
+                <Field label="اسم مكان الانطلاق" value={pickup} onChangeText={v=>{A(v);AP(null);SEL('pickup');}}/>
+                <Text style={s.caption}>{selectPoint==='dest'?'اضغط على الخريطة لتحديد الوجهة':'اضغط على الخريطة لتحديد نقطة الركوب'}</Text>
                 <View style={s.row}>
                   <Button secondary={selectPoint!=='pickup'}
                     onPress={()=>SEL('pickup')}>
@@ -1736,11 +1839,12 @@ function Main() {
                   onSelect={p=>{
                     if(selectPoint==='pickup'){
                       AP(p);
-                      A('نقطة انطلاق مختارة');
-                      SEL('dest');
+                      if (!pickup.trim() || pickup==='موقعي الحالي') A('نقطة انطلاق مختارة');
+                      if (!destPoint) SEL('dest');
                     }else{
                       BP(p);
-                      B('وجهة مختارة');
+                      if (!dest.trim()) B('وجهة مختارة');
+                      if (!pickupPoint) SEL('pickup');
                     }
                   }}/>
 
@@ -1773,11 +1877,6 @@ function Main() {
                   </View>
                 )}
 
-                <Field label="اسم مكان الانطلاق"
-                  value={pickup} onChangeText={A}/>
-
-                <Field label="اسم الوجهة"
-                  value={dest} onChangeText={B} placeholder="مثلاً: السوق أو المستشفى"/>
                 <Pressable accessibilityRole="button" accessibilityState={{expanded:extraOpen}} style={s.optionRow} onPress={()=>setExtraOpen(v=>!v)}>
                   <Ionicons name="options-outline" size={22} color={G}/><Text style={[s.label,{flex:1}]}>خيارات المشوار والمفضلة</Text><Ionicons name={extraOpen?'chevron-up':'chevron-down'} size={20} color={G}/>
                 </Pressable>
@@ -1842,13 +1941,9 @@ function Main() {
                   placeholder={estimate===null?undefined:String(estimate)} keyboardType="numeric"/>
 
                 {(!pickupPoint||!destPoint)&&<Text style={s.caption}>حدد الموقعين على الخريطة قبل الحجز.</Text>}
-                {pendingRide ? <View style={s.tripSummary}>
-                  <Text style={s.label}>طلب بانتظار التأكيد</Text>
-                  <Text style={s.caption}>{pendingRide.pickup} ← {pendingRide.destination}</Text>
-                  <Button disabled={busy} onPress={()=>run(async()=>{await sendPendingRide(pendingRide);void refresh();})}>إعادة إرسال الطلب</Button>
-                </View> : <Button disabled={busy||!draftReady||!pickupPoint||!destPoint} onPress={()=>run(async()=>{await requestRide();void refresh();})}>
-                  اطلب مشوارك
-                </Button>}
+                <Button disabled={busy||!draftReady||!pickupPoint||!destPoint} onPress={()=>run(async()=>{await requestRide();void refresh();})}>
+                  اطلب عروض الكباتن
+                </Button>
                 <Button secondary disabled={busy||!localReady} onPress={()=>setScheduleOpen(v=>!v)}>
                   {scheduleOpen?'إغلاق الموعد':'احفظ مشواراً لوقت لاحق'}
                 </Button>
@@ -1997,13 +2092,8 @@ function Main() {
                       await rpc('submit_offer',{p_ride:t.id,p_fare:fare});
                     })}>إرسال العرض</Button>
                   </>}
-                  {profile.role==='passenger' && t.status==='requested' &&
-                    offers.filter(o=>o.ride_id===t.id).sort((a,b)=>Number(a.fare)-Number(b.fare)).map((o,index)=>(
-                      <View key={o.id} style={s.offer}>
-                        <View style={s.optionRow}><View style={{flex:1}}><Text style={s.label}>عرض {index+1}{index===0?' • أقل سعر':''}</Text><Text style={s.caption}>اختر العرض المناسب. تظهر بيانات الكابتن بعد قبول العرض.</Text></View><Text style={s.fare}>{o.fare} ج.س</Text></View>
-                        <Button disabled={busy} onPress={()=>act(()=>rpc('accept_offer',{p_offer:o.id,p_expected_fare:o.fare}))}>قبول العرض</Button>
-                      </View>
-                    ))}
+                  {profile.role==='passenger' && t.status==='requested' && t.id!==activeRide?.id &&
+                    <RideOffers rideId={t.id} offers={offers} busy={busy} onAccept={acceptOffer}/>}
                   {profile.role==='driver' && t.driver_id===session.user.id && t.id!==activeRide?.id && activeStates.includes(t.status) &&
                     <Button disabled={busy} onPress={()=>act(()=>advanceActiveRide(t))}>
                       {t.status==='accepted'?'وصلت للموقع':t.status==='arrived'?'بدء الرحلة':'إنهاء الرحلة'}
@@ -2210,6 +2300,13 @@ export default function App(){
 }
 
 const s=StyleSheet.create({
+  destinationHero:{backgroundColor:theme.deep,borderRadius:theme.radius.lg,padding:20,gap:12},
+  destinationTitle:{color:theme.surface,fontSize:30,fontWeight:'800',textAlign:'right'},
+  destinationSearch:{backgroundColor:theme.surface,direction:'rtl',flexDirection:'row',alignItems:'center',padding:5,borderRadius:14,gap:4},
+  destinationInput:{flex:1,minWidth:0,minHeight:48,paddingHorizontal:8,textAlign:'right',fontSize:16,color:theme.ink},
+  destinationGo:{minHeight:48,paddingHorizontal:14,justifyContent:'center',borderRadius:10,backgroundColor:theme.gold},
+  destinationMapAction:{direction:'rtl',flexDirection:'row',alignSelf:'flex-end',alignItems:'center',gap:8,minHeight:44},
+  textAction:{minHeight:48,paddingHorizontal:8,justifyContent:'center'},
   safe:{flex:1,backgroundColor:theme.background},
   lockPage:{flexGrow:1,justifyContent:'center',padding:24,gap:16},
   lockLogo:{width:84,height:84,resizeMode:'contain',borderRadius:20,alignSelf:'center'},
