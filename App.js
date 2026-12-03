@@ -1383,7 +1383,7 @@ const s=StyleSheet.create({
     justifyContent:'space-between',
     alignItems:'center',
     backgroundColor:G,
-    padding:18,
+    padding:theme.spacing.lg,
     borderRadius:theme.radius.xl,
     borderWidth:1,
     borderColor:theme.colors.brandDeep
@@ -1406,17 +1406,19 @@ const s=StyleSheet.create({
   },
   card:{
     backgroundColor:theme.colors.white,
-    padding:16,
-    gap:12,
+    padding:theme.spacing.lg,
+    gap:theme.spacing.md,
     borderRadius:theme.radius.xl,
     borderWidth:1,
-    borderColor:theme.colors.border
+    borderColor:theme.colors.border,
+    boxShadow:'0 3px 14px rgba(16,42,30,0.055)'
   },
   hero:{
     backgroundColor:G,
-    padding:22,
+    padding:theme.spacing['2xl'],
     borderRadius:theme.radius.xl,
-    gap:8
+    gap:theme.spacing.sm,
+    boxShadow:'0 8px 22px rgba(6,67,45,0.16)'
   },
   heroEyebrow:{
     color:theme.colors.brandSoftText,
@@ -1459,7 +1461,7 @@ const s=StyleSheet.create({
   input:{
     backgroundColor:theme.colors.surface,
     borderRadius:theme.radius.md,
-    padding:14,
+    padding:theme.spacing.md,
     minHeight:theme.layout.controlHeight,
     textAlign:'right',
     color:theme.colors.ink,
@@ -1469,8 +1471,8 @@ const s=StyleSheet.create({
   },
   button:{
     backgroundColor:Y,
-    paddingHorizontal:16,
-    paddingVertical:13,
+    paddingHorizontal:theme.spacing.lg,
+    paddingVertical:theme.spacing.md,
     minHeight:theme.layout.controlHeight,
     borderRadius:theme.radius.md,
     alignItems:'center',
@@ -1506,10 +1508,10 @@ const s=StyleSheet.create({
   row:{
     flexDirection:'row-reverse',
     flexWrap:'wrap',
-    gap:8
+    gap:theme.spacing.sm
   },
   mapBox:{
-    borderRadius:16,
+    borderRadius:theme.radius.lg,
     overflow:'hidden',
     borderWidth:1,
     borderColor:theme.colors.border
@@ -1539,19 +1541,19 @@ const s=StyleSheet.create({
     fontWeight:'bold',
     textAlign:'right'
   },
-  tripSummary:{backgroundColor:theme.colors.surfaceMuted,padding:12,borderRadius:14,gap:8},
-  driverCard:{flexDirection:'row-reverse',alignItems:'center',gap:12,backgroundColor:theme.colors.canvas,padding:12,borderRadius:14},
+  tripSummary:{backgroundColor:theme.colors.surfaceMuted,padding:theme.spacing.md,borderRadius:theme.radius.lg,gap:theme.spacing.sm},
+  driverCard:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.md,backgroundColor:theme.colors.canvas,padding:theme.spacing.md,borderRadius:theme.radius.lg},
   driverAvatar:{width:58,height:58,borderRadius:29},
   avatarPreview:{width:112,height:112,borderRadius:56,alignSelf:'center',borderWidth:3,borderColor:Y},
   avatarEmpty:{minHeight:76,alignItems:'center',justifyContent:'center',backgroundColor:theme.colors.surfaceMuted,borderRadius:14},
   driverAvatarFallback:{width:58,height:58,borderRadius:29,backgroundColor:G,alignItems:'center',justifyContent:'center'},
   driverInitial:{color:Y,fontSize:26,fontWeight:'bold'},
-  rateBox:{padding:12,backgroundColor:theme.colors.canvas,borderRadius:14,gap:8},
+  rateBox:{padding:theme.spacing.md,backgroundColor:theme.colors.canvas,borderRadius:theme.radius.lg,gap:theme.spacing.sm},
   offer:{
-    gap:8,
-    padding:12,
+    gap:theme.spacing.sm,
+    padding:theme.spacing.md,
     backgroundColor:theme.colors.surfaceMuted,
-    borderRadius:12
+    borderRadius:theme.radius.md
   },
   error:{
     color:theme.colors.danger,
