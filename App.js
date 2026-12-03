@@ -940,6 +940,9 @@ function Main() {
                 {!notifications.length && <Text style={s.body}>لا توجد إشعارات حالياً</Text>}
                 {notifications.map(item=>(
                   <TouchableOpacity key={item.id} style={s.tripSummary} disabled={!item.ride_id}
+                    accessibilityRole="button"
+                    accessibilityLabel={'إشعار: '+item.title}
+                    accessibilityState={{disabled:!item.ride_id}}
                     onPress={()=>openRide(item.ride_id)}>
                     <Text style={s.label}>{item.title}</Text>
                     <Text style={s.body}>{item.body}</Text>
@@ -1268,7 +1271,12 @@ function Main() {
                   <View style={s.rateBox}>
                     <Text style={s.label}>قيّم تجربتك مع الكابتن</Text>
                     <View style={s.row}>
-                      {[1,2,3,4,5].map(n=><TouchableOpacity key={n} onPress={()=>RD(v=>({...v,[t.id]:n}))}><Text style={{fontSize:30,color:(ratingDraft[t.id]||0)>=n?theme.colors.accent:theme.colors.disabled}}>★</Text></TouchableOpacity>)}
+                      {[1,2,3,4,5].map(n=><TouchableOpacity key={n} onPress={()=>RD(v=>({...v,[t.id]:n}))}
+                        accessibilityRole="button"
+                        accessibilityLabel={'تقييم '+n+' من 5'}
+                        accessibilityState={{selected:(ratingDraft[t.id]||0)===n}}>
+                        <Text style={{fontSize:30,color:(ratingDraft[t.id]||0)>=n?theme.colors.accent:theme.colors.disabled}}>★</Text>
+                      </TouchableOpacity>)}
                     </View>
                     <Button disabled={busy||!ratingDraft[t.id]} onPress={()=>act(async()=>{check(await db.from('ratings').insert({ride_id:t.id,passenger_id:session.user.id,score:ratingDraft[t.id]}));RR(v=>[...v,t.id]);})}>إرسال التقييم</Button>
                   </View>
