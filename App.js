@@ -1320,8 +1320,18 @@ function Main() {
                  driver?.approved &&
                  t.status==='requested' && (
                   <>
+                    {offers.some(o=>o.ride_id===t.id && o.driver_id===userId) && (
+                      <View style={s.ownOfferNotice}>
+                        <Text style={s.label}>أرسلت عرضاً لهذا المشوار</Text>
+                        <Text style={s.body}>
+                          عرضك الحالي: {Number(offers.find(o=>o.ride_id===t.id && o.driver_id===userId).fare).toLocaleString('ar')} ج.س
+                        </Text>
+                        <Text style={s.offerHint}>يمكنك تعديل السعر وإرسال تحديث قبل قبول أحد العروض</Text>
+                      </View>
+                    )}
                     <Field label="عرضك بالجنيه"
-                      value={bid[t.id]||''}
+                      value={bid[t.id]??(offers.find(o=>o.ride_id===t.id && o.driver_id===userId)?.fare!=null
+                        ? String(offers.find(o=>o.ride_id===t.id && o.driver_id===userId).fare) : '')}
                       onChangeText={v=>J(prev=>({
                         ...prev,[t.id]:v
                       }))}
@@ -1330,7 +1340,7 @@ function Main() {
                     <Button disabled={busy}
                       onPress={()=>act(async()=>{
                         const fare=Number(
-                          bid[t.id]||t.proposed_fare
+                          bid[t.id]??offers.find(o=>o.ride_id===t.id && o.driver_id===userId)?.fare??t.proposed_fare
                         );
 
                         if(!Number.isFinite(fare)||fare<=0)
@@ -1339,7 +1349,10 @@ function Main() {
                         await rpc('submit_offer',{
                           p_ride:t.id,p_fare:fare
                         });
-                      })}>إرسال العرض</Button>
+                      })}>
+                      {offers.some(o=>o.ride_id===t.id && o.driver_id===userId)
+                        ? 'تحديث العرض' : 'إرسال العرض'}
+                    </Button>
                   </>
                 )}
 
@@ -1623,6 +1636,7 @@ const s=StyleSheet.create({
   routeMarkerText:{color:theme.colors.white,fontWeight:'800',fontSize:13},
   routeSwapRow:{flexDirection:'row-reverse',alignItems:'center',gap:theme.spacing.sm,paddingRight:7},
   routeConnector:{width:2,height:20,backgroundColor:theme.colors.border,marginHorizontal:14},
+  ownOfferNotice:{gap:theme.spacing.xs,padding:theme.spacing.md,backgroundColor:theme.colors.brandTint,borderRadius:theme.radius.md,borderWidth:1,borderColor:theme.colors.border},
   offersPanel:{gap:theme.spacing.md,padding:theme.spacing.md,backgroundColor:theme.colors.surfaceMuted,borderRadius:theme.radius.lg},
   offersHeading:{flexDirection:'row-reverse',alignItems:'center',justifyContent:'space-between'},
   offerHint:{fontSize:12,color:theme.colors.textMuted,textAlign:'right',lineHeight:18},
